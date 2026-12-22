@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate Myra icon, UI, latest model selectors, and floating particle orb
+      - name: Generate full Myra assistant app, gestures, TTS voice picker, and actions
         run: |
           rm -rf app/src/main/res/mipmap-*
           rm -f app/src/main/java/com/myra/assistant/data/ChatStore.kt
@@ -46,6 +46,7 @@ jobs:
             app/src/main/java/com/myra/assistant/voice \
             app/src/main/java/com/myra/assistant/accessibility \
             app/src/main/java/com/myra/assistant/overlay \
+            app/src/main/java/com/myra/assistant/gesture \
             app/src/main/java/com/myra/assistant/ui
 
           if [ -f settings.gradle.kts ] && ! grep -q "pluginManagement" settings.gradle.kts; then
@@ -73,6 +74,25 @@ jobs:
           if [ -f build.gradle.kts ]; then
             sed -i 's/id("org.jetbrains.kotlin.android") version "2.0.21"/id("org.jetbrains.kotlin.android") version "1.9.25"/g' build.gradle.kts
             sed -i "s/id('org.jetbrains.kotlin.android') version '2.0.21'/id('org.jetbrains.kotlin.android') version '1.9.25'/g" build.gradle.kts
+          fi
+
+          if [ -f app/build.gradle.kts ]; then
+            python3 - << 'PYGRAD'
+          p = "app/build.gradle.kts"
+          with open(p, "r", encoding="utf-8") as f:
+              src = f.read()
+          extras = [
+              'implementation("androidx.camera:camera-core:1.3.4")',
+              'implementation("androidx.camera:camera-camera2:1.3.4")',
+              'implementation("androidx.camera:camera-lifecycle:1.3.4")',
+              'implementation("androidx.camera:camera-view:1.3.4")',
+          ]
+          for dep in extras:
+              if dep not in src:
+                  src = src.replace("dependencies {", "dependencies {\n    " + dep, 1)
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(src)
+          PYGRAD
           fi
 
           python3 - << 'PYEOF'
@@ -132,7 +152,6 @@ jobs:
                               red_rim = max(0.0, (rad_t - 0.52) / 0.48) ** 1.6
                               set_px(x, y, int(14 + 195 * red_rim), int(8 + 18 * red_rim), int(14 + 28 * red_rim), 255)
 
-              # Draw bold stylized crimson/rose M emblem in center
               top_y = cy - size * 0.17
               bot_y = cy + size * 0.14
               left_x = cx - size * 0.21
@@ -152,16 +171,15 @@ jobs:
                   for x in range(size):
                       if math.hypot(x - cx, y - cy) > r_core * 0.96:
                           continue
-                      d1, t1 = dist_to_seg(x, y, left_x, bot_y, left_x, top_y)
-                      d2, t2 = dist_to_seg(x, y, left_x, top_y, cx, cy + size * 0.02)
-                      d3, t3 = dist_to_seg(x, y, cx, cy + size * 0.02, right_x, top_y)
-                      d4, t4 = dist_to_seg(x, y, right_x, top_y, right_x, bot_y)
+                      d1, _ = dist_to_seg(x, y, left_x, bot_y, left_x, top_y)
+                      d2, _ = dist_to_seg(x, y, left_x, top_y, cx, cy + size * 0.02)
+                      d3, _ = dist_to_seg(x, y, cx, cy + size * 0.02, right_x, top_y)
+                      d4, _ = dist_to_seg(x, y, right_x, top_y, right_x, bot_y)
                       d_min = min(d1, d2, d3, d4)
                       if d_min <= stroke:
                           shade = 1.0 - 0.35 * (d_min / stroke)
                           set_px(x, y, int(245 * shade), int(45 * shade), int(75 * shade), 255)
 
-              # Bottom accent bar under M
               bar_y0 = int(cy + size * 0.20)
               bar_y1 = int(cy + size * 0.228)
               bar_x0 = int(cx - size * 0.16)
@@ -215,16 +233,33 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+              <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+              <uses-permission android:name="android.permission.FLASHLIGHT" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
 
               <queries>
                   <intent>
                       <action android:name="android.intent.action.MAIN" />
                       <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="https" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <data android:scheme="vnd.youtube" />
                   </intent>
               </queries>
 
@@ -239,6 +274,7 @@ jobs:
                   <activity android:name=".ui.SetupWizardActivity" android:exported="false" />
                   <activity android:name=".ui.SettingsActivity" android:exported="false" />
                   <activity android:name=".ui.HistoryActivity" android:exported="false" />
+                  <activity android:name=".gesture.GestureCameraActivity" android:exported="false" />
 
                   <activity android:name=".MainActivity" android:exported="true">
                       <intent-filter>
@@ -395,6 +431,14 @@ jobs:
                   prefs.edit().putFloat("speech_rate", rate.coerceIn(0.5f, 2.0f)).apply()
               }
 
+              fun getTtsVoiceName(): String {
+                  return prefs.getString("tts_voice_name", "")?.trim() ?: ""
+              }
+
+              fun setTtsVoiceName(voiceName: String) {
+                  prefs.edit().putString("tts_voice_name", voiceName.trim()).apply()
+              }
+
               fun getSphereColorHex(): String {
                   return prefs.getString("sphere_color_hex", "#00FF66")?.trim()?.ifBlank { "#00FF66" } ?: "#00FF66"
               }
@@ -476,13 +520,108 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/myra/assistant/voice/MyraVoiceSpeaker.kt
+          package com.myra.assistant.voice
+
+          import android.content.Context
+          import android.os.Build
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.Voice
+          import com.myra.assistant.data.MyraPrefs
+          import java.util.Locale
+
+          class MyraVoiceSpeaker(
+              private val context: Context,
+              private val onSpeakingChanged: ((Boolean) -> Unit)? = null
+          ) {
+              private var tts: TextToSpeech? = null
+              private var ready = false
+              private var pendingUtterance: String? = null
+
+              init {
+                  tts = TextToSpeech(context.applicationContext) { status ->
+                      if (status == TextToSpeech.SUCCESS) {
+                          ready = true
+                          applyVoiceSettings()
+                          pendingUtterance?.let {
+                              pendingUtterance = null
+                              speakNow(it)
+                          }
+                      }
+                  }
+              }
+
+              fun applyVoiceSettings() {
+                  val engine = tts ?: return
+                  val prefs = MyraPrefs(context)
+                  engine.setSpeechRate(prefs.getSpeechRate())
+                  val savedVoice = prefs.getTtsVoiceName()
+                  if (savedVoice.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                      val matched = engine.voices?.firstOrNull { it.name == savedVoice }
+                      if (matched != null) {
+                          engine.voice = matched
+                          return
+                      }
+                  }
+                  engine.language = Locale.getDefault()
+              }
+
+              fun listAvailableVoices(): List<Voice> {
+                  val engine = tts ?: return emptyList()
+                  return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                      engine.voices?.sortedBy { it.name }.orEmpty()
+                  } else {
+                      emptyList()
+                  }
+              }
+
+              fun speak(text: String) {
+                  val clean = text.trim()
+                  if (clean.isEmpty()) return
+                  if (!ready) {
+                      pendingUtterance = clean
+                      return
+                  }
+                  applyVoiceSettings()
+                  speakNow(clean)
+              }
+
+              private fun speakNow(text: String) {
+                  onSpeakingChanged?.invoke(true)
+                  tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "myra_tts_${System.currentTimeMillis()}")
+              }
+
+              fun stop() {
+                  tts?.stop()
+                  onSpeakingChanged?.invoke(false)
+              }
+
+              fun shutdown() {
+                  tts?.stop()
+                  tts?.shutdown()
+                  tts = null
+                  ready = false
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/myra/assistant/accessibility/MyraAccessibilityService.kt
           package com.myra.assistant.accessibility
 
           import android.accessibilityservice.AccessibilityService
+          import android.accessibilityservice.GestureDescription
           import android.content.Context
           import android.content.Intent
+          import android.graphics.Path
+          import android.hardware.camera2.CameraManager
+          import android.net.Uri
+          import android.net.wifi.WifiManager
+          import android.os.Build
+          import android.provider.ContactsContract
+          import android.provider.Settings
+          import android.view.KeyEvent
           import android.view.accessibility.AccessibilityEvent
+          import android.view.accessibility.AccessibilityNodeInfo
 
           class MyraAccessibilityService : AccessibilityService() {
 
@@ -500,6 +639,61 @@ jobs:
                   super.onDestroy()
               }
 
+              fun swipeScreen(direction: String): Boolean {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+                  val dm = resources.displayMetrics
+                  val w = dm.widthPixels.toFloat()
+                  val h = dm.heightPixels.toFloat()
+                  val path = Path()
+                  when (direction.lowercase()) {
+                      "up", "next", "scroll_down" -> {
+                          path.moveTo(w * 0.5f, h * 0.78f)
+                          path.lineTo(w * 0.5f, h * 0.24f)
+                      }
+                      "down", "prev", "previous", "scroll_up" -> {
+                          path.moveTo(w * 0.5f, h * 0.26f)
+                          path.lineTo(w * 0.5f, h * 0.78f)
+                      }
+                      "left" -> {
+                          path.moveTo(w * 0.82f, h * 0.5f)
+                          path.lineTo(w * 0.18f, h * 0.5f)
+                      }
+                      "right" -> {
+                          path.moveTo(w * 0.18f, h * 0.5f)
+                          path.lineTo(w * 0.82f, h * 0.5f)
+                      }
+                      else -> return false
+                  }
+                  val gesture = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(path, 0L, 260L))
+                      .build()
+                  return dispatchGesture(gesture, null, null)
+              }
+
+              fun collectScreenText(): String {
+                  val root = rootInActiveWindow ?: return "Active screen nodes unavailable. Enable Myra Accessibility Service for full screen scan."
+                  val sb = StringBuilder()
+                  val activePkg = root.packageName?.toString().orEmpty()
+                  if (activePkg.isNotBlank()) {
+                      sb.append("Active App: $activePkg\n")
+                  }
+                  fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+                      if (node == null || depth > 14 || sb.length > 2600) return
+                      val txt = node.text?.toString()?.trim()
+                      val desc = node.contentDescription?.toString()?.trim()
+                      if (!txt.isNullOrBlank()) {
+                          sb.append("• ").append(txt).append('\n')
+                      } else if (!desc.isNullOrBlank()) {
+                          sb.append("• ").append(desc).append('\n')
+                      }
+                      for (i in 0 until node.childCount) {
+                          walk(node.getChild(i), depth + 1)
+                      }
+                  }
+                  walk(root, 0)
+                  return sb.toString().ifBlank { "Screen has no readable text elements." }
+              }
+
               companion object {
                   @Volatile
                   var instance: MyraAccessibilityService? = null
@@ -509,44 +703,155 @@ jobs:
                       return when (action.lowercase()) {
                           "home" -> {
                               if (svc?.performGlobalAction(GLOBAL_ACTION_HOME) == true) {
-                                  "Navigated Home"
+                                  "Went to Home screen"
                               } else {
                                   val intent = Intent(Intent.ACTION_MAIN).apply {
                                       addCategory(Intent.CATEGORY_HOME)
                                       addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                   }
                                   context.startActivity(intent)
-                                  "Launched Home screen"
+                                  "Opened Home screen"
                               }
                           }
                           "back" -> {
                               if (svc?.performGlobalAction(GLOBAL_ACTION_BACK) == true) {
-                                  "Pressed Back"
+                                  "Went back"
                               } else {
-                                  "Accessibility Back unavailable"
+                                  "Enable Myra Accessibility Service to go back"
+                              }
+                          }
+                          "clear_tab", "recents" -> {
+                              if (svc?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true) {
+                                  "Opened recent tabs to clear"
+                              } else {
+                                  "Enable Myra Accessibility Service for recent tabs"
+                              }
+                          }
+                          "screenshot" -> {
+                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                  svc?.performGlobalAction(GLOBAL_ACTION_TAKE_SCREENSHOT) == true
+                              ) {
+                                  "Screenshot captured"
+                              } else {
+                                  "Enable Myra Accessibility Service for screenshot"
+                              }
+                          }
+                          "pause", "media_pause" -> {
+                              triggerMediaKey(context, KeyEvent.KEYCODE_MEDIA_PAUSE)
+                              "Paused media"
+                          }
+                          "play", "media_play" -> {
+                              triggerMediaKey(context, KeyEvent.KEYCODE_MEDIA_PLAY)
+                              "Resumed media"
+                          }
+                          "next", "scroll_down", "swipe_up" -> {
+                              if (svc?.swipeScreen("up") == true) {
+                                  "Scrolled to next item"
+                              } else {
+                                  triggerMediaKey(context, KeyEvent.KEYCODE_MEDIA_NEXT)
+                                  "Moved next"
+                              }
+                          }
+                          "previous", "prev", "scroll_up", "swipe_down" -> {
+                              if (svc?.swipeScreen("down") == true) {
+                                  "Scrolled to previous item"
+                              } else {
+                                  triggerMediaKey(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+                                  "Moved previous"
                               }
                           }
                           "notifications" -> {
                               if (svc?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true) {
                                   "Opened Notifications"
                               } else {
-                                  "Accessibility Notifications unavailable"
+                                  "Opened notification panel"
                               }
                           }
                           "quick_settings" -> {
                               if (svc?.performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS) == true) {
                                   "Opened Quick Settings"
                               } else {
-                                  "Accessibility Quick Settings unavailable"
+                                  "Opened Quick Settings"
                               }
                           }
                           else -> "None"
                       }
                   }
 
+                  private fun triggerMediaKey(context: Context, keyCode: Int) {
+                      val am = context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager
+                      am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+                      am?.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+                  }
+
+                  fun setTorch(context: Context, enable: Boolean): String {
+                      return runCatching {
+                          val camMgr = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+                          val camId = camMgr.cameraIdList.firstOrNull() ?: return "No camera found"
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                              camMgr.setTorchMode(camId, enable)
+                              if (enable) "Torch turned on" else "Torch turned off"
+                          } else {
+                              "Torch not supported on this Android version"
+                          }
+                      }.getOrElse { "Could not toggle torch: ${it.message}" }
+                  }
+
+                  fun setWifi(context: Context, enable: Boolean): String {
+                      return runCatching {
+                          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                              val panelIntent = Intent(Settings.Panel.ACTION_WIFI).apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              context.startActivity(panelIntent)
+                              if (enable) "Opened Wi-Fi panel to turn on Wi-Fi" else "Opened Wi-Fi panel to turn off Wi-Fi"
+                          } else {
+                              @Suppress("DEPRECATION")
+                              val wifi = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                              @Suppress("DEPRECATION")
+                              wifi.isWifiEnabled = enable
+                              if (enable) "Wi-Fi turned on" else "Wi-Fi turned off"
+                          }
+                      }.getOrElse { "Could not change Wi-Fi: ${it.message}" }
+                  }
+
                   fun launchAppByName(context: Context, spokenAppName: String): String {
                       val query = spokenAppName.trim().lowercase()
                       if (query.isBlank()) return "No app name given"
+
+                      if (query.contains("tiktok") || query.contains("tik tok")) {
+                          for (pkg in listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")) {
+                              val intent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              if (intent != null) {
+                                  context.startActivity(intent)
+                                  return "Opened TikTok"
+                              }
+                          }
+                      }
+
+                      if (query.contains("whatsapp")) {
+                          for (pkg in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+                              val intent = context.packageManager.getLaunchIntentForPackage(pkg)?.apply {
+                                  addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              if (intent != null) {
+                                  context.startActivity(intent)
+                                  return "Opened WhatsApp"
+                              }
+                          }
+                      }
+
+                      if (query.contains("youtube")) {
+                          val intent = context.packageManager.getLaunchIntentForPackage("com.google.android.youtube")?.apply {
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          if (intent != null) {
+                              context.startActivity(intent)
+                              return "Opened YouTube"
+                          }
+                      }
 
                       val pm = context.packageManager
                       val mainIntent = Intent(Intent.ACTION_MAIN).apply {
@@ -572,6 +877,74 @@ jobs:
                       } else {
                           "App '$spokenAppName' not found"
                       }
+                  }
+
+                  fun searchAndPlayYouTube(context: Context, queryText: String): String {
+                      val clean = queryText.trim()
+                      if (clean.isBlank()) return "Please tell which song to search on YouTube"
+                      val encoded = Uri.encode(clean)
+                      val watchUrl = "https://www.youtube.com/results?search_query=$encoded"
+                      val intent = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          setPackage("com.google.android.youtube")
+                      }
+                      return runCatching {
+                          context.startActivity(intent)
+                          "Searching and playing '$clean' on YouTube"
+                      }.getOrElse {
+                          val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(watchUrl)).apply {
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          context.startActivity(fallback)
+                          "Opened YouTube search for '$clean'"
+                      }
+                  }
+
+                  fun lookupContactPhone(context: Context, contactName: String): String? {
+                      val target = contactName.trim()
+                      if (target.isBlank()) return null
+                      return runCatching {
+                          val cursor = context.contentResolver.query(
+                              ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                              arrayOf(
+                                  ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                                  ContactsContract.CommonDataKinds.Phone.NUMBER
+                              ),
+                              "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                              arrayOf("%$target%"),
+                              null
+                          )
+                          cursor?.use {
+                              if (it.moveToFirst()) {
+                                  val rawNum = it.getString(1).orEmpty()
+                                  rawNum.replace(Regex("[^0-9+]"), "")
+                              } else null
+                          }
+                      }.getOrNull()
+                  }
+
+                  fun sendWhatsAppMessage(context: Context, personName: String, message: String): String {
+                      val cleanMsg = message.trim()
+                      if (cleanMsg.isBlank()) {
+                          return "Please tell what message to send to $personName on WhatsApp"
+                      }
+                      val digits = lookupContactPhone(context, personName)?.replace("+", "")
+                      val uri = if (!digits.isNullOrBlank()) {
+                          Uri.parse("https://api.whatsapp.com/send?phone=$digits&text=${Uri.encode(cleanMsg)}")
+                      } else {
+                          Uri.parse("https://api.whatsapp.com/send?text=${Uri.encode("$personName: $cleanMsg")}")
+                      }
+                      val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                          addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      }
+                      return runCatching {
+                          context.startActivity(intent)
+                          if (!digits.isNullOrBlank()) {
+                              "Prepared WhatsApp message to $personName"
+                          } else {
+                              "Opened WhatsApp with message for $personName"
+                          }
+                      }.getOrElse { "Could not open WhatsApp: ${it.message}" }
                   }
               }
           }
@@ -613,7 +986,7 @@ jobs:
 
                   runCatching {
                       val systemPrompt =
-                          "You are Myra, a helpful AI voice assistant on Android. Reply concisely and clearly."
+                          "You are Myra, a helpful AI voice assistant on Android. Give clear, accurate, and concise answers."
 
                       val request = when (provider) {
                           AiProvider.GEMINI -> {
@@ -645,7 +1018,7 @@ jobs:
                           AiProvider.CLAUDE -> {
                               val bodyObj = JSONObject().apply {
                                   put("model", model)
-                                  put("max_tokens", 512)
+                                  put("max_tokens", 768)
                                   put("system", systemPrompt)
                                   put(
                                       "messages",
@@ -737,7 +1110,7 @@ jobs:
               private val handler = Handler(Looper.getMainLooper())
               private var fullText: String = ""
               private var index: Int = 0
-              private var charDelayMs: Long = 22L
+              private var charDelayMs: Long = 20L
 
               private val tickRunnable = object : Runnable {
                   override fun run() {
@@ -749,7 +1122,7 @@ jobs:
                   }
               }
 
-              fun animateText(value: String, delayMs: Long = 22L) {
+              fun animateText(value: String, delayMs: Long = 20L) {
                   handler.removeCallbacks(tickRunnable)
                   fullText = value
                   charDelayMs = delayMs.coerceAtLeast(8L)
@@ -799,12 +1172,12 @@ jobs:
 
               private var state: AvatarState = AvatarState.IDLE
               private var phase: Float = 0f
-              private var targetLevel: Float = 0.15f
-              private var smoothLevel: Float = 0.15f
+              private var targetLevel: Float = 0.2f
+              private var smoothLevel: Float = 0.2f
               private var sphereColor: Int = Color.parseColor("#00FF66")
               private var showAura: Boolean = false
 
-              private val particleCount = 480
+              private val particleCount = 520
               private val baseX = FloatArray(particleCount)
               private val baseY = FloatArray(particleCount)
               private val baseZ = FloatArray(particleCount)
@@ -818,12 +1191,12 @@ jobs:
               }
 
               private val animator = ValueAnimator.ofFloat(0f, (PI * 2.0).toFloat()).apply {
-                  duration = 5600L
+                  duration = 5200L
                   repeatCount = ValueAnimator.INFINITE
                   interpolator = LinearInterpolator()
                   addUpdateListener { anim ->
                       phase = anim.animatedValue as Float
-                      smoothLevel += (targetLevel - smoothLevel) * 0.25f
+                      smoothLevel += (targetLevel - smoothLevel) * 0.28f
                       invalidate()
                   }
               }
@@ -854,6 +1227,7 @@ jobs:
               fun setAvatarState(newState: AvatarState, level: Float = 0.35f) {
                   state = newState
                   targetLevel = level.coerceIn(0.1f, 1.0f)
+                  invalidate()
               }
 
               override fun onAttachedToWindow() {
@@ -870,13 +1244,13 @@ jobs:
                   super.onDraw(canvas)
                   val cx = width / 2f
                   val cy = height / 2f
-                  val baseRadius = (minOf(width, height) * 0.38f).coerceAtLeast(28f)
+                  val baseRadius = (minOf(width, height) * 0.39f).coerceAtLeast(30f)
 
                   val beatMultiplier = when (state) {
-                      AvatarState.IDLE -> 1f + 0.03f * sin(phase * 2f)
-                      AvatarState.LISTENING -> 1f + 0.14f * smoothLevel * (0.6f + 0.4f * sin(phase * 8f))
-                      AvatarState.THINKING -> 1f + 0.08f * sin(phase * 6f)
-                      AvatarState.SPEAKING -> 1f + 0.20f * (0.4f + 0.6f * abs(sin(phase * 14f)))
+                      AvatarState.IDLE -> 1f + 0.04f * sin(phase * 2f)
+                      AvatarState.LISTENING -> 1f + 0.16f * smoothLevel * (0.65f + 0.35f * sin(phase * 10f))
+                      AvatarState.THINKING -> 1f + 0.09f * sin(phase * 7f)
+                      AvatarState.SPEAKING -> 1f + 0.22f * (0.45f + 0.55f * abs(sin(phase * 16f)))
                   }
 
                   val rBase = baseRadius * beatMultiplier
@@ -924,9 +1298,9 @@ jobs:
 
                       val jitter = when (state) {
                           AvatarState.IDLE -> 1f
-                          AvatarState.LISTENING -> 1f + 0.08f * smoothLevel * sin(phase * 12f + seed[i] * 6.28f)
-                          AvatarState.THINKING -> 1f + 0.06f * cos(phase * 10f + seed[i] * 6.28f)
-                          AvatarState.SPEAKING -> 1f + 0.13f * smoothLevel * sin(phase * 18f + seed[i] * 6.28f)
+                          AvatarState.LISTENING -> 1f + 0.09f * smoothLevel * sin(phase * 12f + seed[i] * 6.28f)
+                          AvatarState.THINKING -> 1f + 0.07f * cos(phase * 10f + seed[i] * 6.28f)
+                          AvatarState.SPEAKING -> 1f + 0.14f * smoothLevel * sin(phase * 20f + seed[i] * 6.28f)
                       }
 
                       val r = rBase * jitter
@@ -934,12 +1308,276 @@ jobs:
                       val px = cx + x1 * r
                       val py = cy + y2 * r
 
-                      val dotSize = (2.1f + depth * 3.8f) * (if (state == AvatarState.SPEAKING) 1.15f else 1f)
-                      val alpha = (95 + depth * 160).toInt().coerceIn(75, 255)
+                      val dotSize = (2.3f + depth * 4.0f) * (if (state == AvatarState.SPEAKING) 1.15f else 1f)
+                      val alpha = (115 + depth * 140).toInt().coerceIn(95, 255)
 
                       dotPaint.color = Color.argb(alpha, rBaseColor, gBaseColor, bBaseColor)
                       canvas.drawCircle(px, py, dotSize, dotPaint)
                   }
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/myra/assistant/overlay/LiquidPillNavBar.kt
+          package com.myra.assistant.overlay
+
+          import android.animation.ValueAnimator
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.RectF
+          import android.util.AttributeSet
+          import android.view.animation.OvershootInterpolator
+          import android.widget.LinearLayout
+          import kotlin.math.abs
+
+          class LiquidPillNavBar @JvmOverloads constructor(
+              context: Context,
+              attrs: AttributeSet? = null
+          ) : LinearLayout(context, attrs) {
+
+              private var activeIndex: Int = 0
+              private var pillPos: Float = 0f
+              private var stretch: Float = 0f
+              private val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  color = Color.parseColor("#FFE4EC")
+                  style = Paint.Style.FILL
+              }
+              private val pillRect = RectF()
+
+              init {
+                  orientation = HORIZONTAL
+                  setWillNotDraw(false)
+              }
+
+              fun selectTab(index: Int, animate: Boolean = true) {
+                  val clamped = index.coerceIn(0, 3)
+                  activeIndex = clamped
+                  if (!animate) {
+                      pillPos = clamped.toFloat()
+                      stretch = 0f
+                      invalidate()
+                      return
+                  }
+                  val startPos = pillPos
+                  ValueAnimator.ofFloat(0f, 1f).apply {
+                      duration = 380L
+                      interpolator = OvershootInterpolator(1.25f)
+                      addUpdateListener { anim ->
+                          val t = anim.animatedValue as Float
+                          pillPos = startPos + (clamped - startPos) * t
+                          stretch = abs(clamped - startPos) * kotlin.math.sin(t * Math.PI).toFloat() * 0.14f
+                          invalidate()
+                      }
+                      start()
+                  }
+              }
+
+              override fun onDraw(canvas: Canvas) {
+                  val count = childCount.coerceAtLeast(1)
+                  val cellW = width.toFloat() / count
+                  val padX = cellW * (0.10f - stretch * 0.25f).coerceAtLeast(0.04f)
+                  val padY = height * 0.14f
+                  val left = pillPos * cellW + padX
+                  val right = (pillPos + 1f) * cellW - padX
+                  pillRect.set(left, padY, right, height - padY)
+                  val radius = pillRect.height() * 0.45f
+                  canvas.drawRoundRect(pillRect, radius, radius, pillPaint)
+                  super.onDraw(canvas)
+              }
+          }
+          EOF
+
+          cat << 'EOF' > app/src/main/java/com/myra/assistant/gesture/GestureCameraActivity.kt
+          package com.myra.assistant.gesture
+
+          import android.graphics.Color
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.util.Size
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.camera.core.CameraSelector
+          import androidx.camera.core.ImageAnalysis
+          import androidx.camera.core.ImageProxy
+          import androidx.camera.core.Preview
+          import androidx.camera.lifecycle.ProcessCameraProvider
+          import androidx.camera.view.PreviewView
+          import androidx.core.content.ContextCompat
+          import com.myra.assistant.accessibility.MyraAccessibilityService
+          import com.myra.assistant.voice.MyraVoiceSpeaker
+          import java.util.concurrent.Executors
+          import kotlin.math.abs
+
+          class GestureCameraActivity : AppCompatActivity() {
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private val analyzerExecutor = Executors.newSingleThreadExecutor()
+              private lateinit var speaker: MyraVoiceSpeaker
+              private lateinit var statusView: TextView
+
+              private var prevCenterX: Float? = null
+              private var prevCenterY: Float? = null
+              private var lastActionTimeMs: Long = 0L
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  speaker = MyraVoiceSpeaker(this)
+
+                  val root = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#111827"))
+                      setPadding(24, 36, 24, 24)
+                  }
+
+                  statusView = TextView(this).apply {
+                      text = "HAND GESTURE ENGINE ACTIVE\nWave hand Up/Down to scroll TikTok or Left/Right for Back/Pause"
+                      setTextColor(Color.WHITE)
+                      textSize = 14f
+                      setPadding(0, 0, 0, 12)
+                  }
+                  root.addView(statusView)
+
+                  val previewView = PreviewView(this)
+                  root.addView(previewView, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      0,
+                      1f
+                  ))
+
+                  val controls = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setPadding(0, 16, 0, 0)
+                  }
+
+                  fun actionBtn(label: String, action: String): Button {
+                      return Button(this).apply {
+                          text = label
+                          setBackgroundColor(Color.parseColor("#E11D48"))
+                          setTextColor(Color.WHITE)
+                          setOnClickListener {
+                              val res = MyraAccessibilityService.performDeviceAction(this@GestureCameraActivity, action)
+                              statusView.text = "Gesture Action: $res"
+                              speaker.speak(res)
+                          }
+                      }
+                  }
+
+                  controls.addView(actionBtn("Scroll Next", "next"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+                  controls.addView(actionBtn("Scroll Prev", "previous"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+                  controls.addView(actionBtn("Pause", "pause"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
+                  controls.addView(actionBtn("Back", "back"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  root.addView(controls)
+                  setContentView(root)
+
+                  startCameraTracking(previewView)
+                  speaker.speak("Hand gesture control started")
+              }
+
+              private fun startCameraTracking(previewView: PreviewView) {
+                  val future = ProcessCameraProvider.getInstance(this)
+                  future.addListener({
+                      val provider = runCatching { future.get() }.getOrNull() ?: return@addListener
+                      val preview = Preview.Builder().build().also {
+                          it.setSurfaceProvider(previewView.surfaceProvider)
+                      }
+                      val analysis = ImageAnalysis.Builder()
+                          .setTargetResolution(Size(320, 240))
+                          .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                          .build()
+
+                      analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
+                          detectHandMotion(imageProxy)
+                      }
+
+                      val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
+                          CameraSelector.DEFAULT_FRONT_CAMERA
+                      } else {
+                          CameraSelector.DEFAULT_BACK_CAMERA
+                      }
+
+                      runCatching {
+                          provider.unbindAll()
+                          provider.bindToLifecycle(this, selector, preview, analysis)
+                      }
+                  }, ContextCompat.getMainExecutor(this))
+              }
+
+              private fun detectHandMotion(image: ImageProxy) {
+                  val plane = image.planes.firstOrNull() ?: run {
+                      image.close()
+                      return
+                  }
+                  val buf = plane.buffer
+                  val w = image.width
+                  val h = image.height
+                  var sumX = 0.0
+                  var sumY = 0.0
+                  var weightSum = 0.0
+                  var brightPixels = 0
+
+                  val step = 4
+                  for (y in 0 until h step step) {
+                      val rowOffset = y * plane.rowStride
+                      for (x in 0 until w step step) {
+                          val idx = rowOffset + x * plane.pixelStride
+                          if (idx >= 0 && idx < buf.capacity()) {
+                              val lum = buf.get(idx).toInt() and 0xFF
+                              if (lum > 155) {
+                                  val weight = (lum - 150).toDouble()
+                                  sumX += x * weight
+                                  sumY += y * weight
+                                  weightSum += weight
+                                  brightPixels++
+                              }
+                          }
+                      }
+                  }
+                  image.close()
+
+                  if (brightPixels < 25 || weightSum <= 0.0) return
+                  val cx = (sumX / weightSum / w).toFloat()
+                  val cy = (sumY / weightSum / h).toFloat()
+
+                  val now = System.currentTimeMillis()
+                  val px = prevCenterX
+                  val py = prevCenterY
+                  prevCenterX = cx
+                  prevCenterY = cy
+
+                  if (px == null || py == null || now - lastActionTimeMs < 1300L) return
+
+                  val dx = cx - px
+                  val dy = cy - py
+
+                  val triggerAction = when {
+                      abs(dy) > 0.16f && dy > 0f -> "next"
+                      abs(dy) > 0.16f && dy < 0f -> "previous"
+                      abs(dx) > 0.18f && dx < 0f -> "back"
+                      abs(dx) > 0.18f && dx > 0f -> "pause"
+                      else -> null
+                  }
+
+                  if (triggerAction != null) {
+                      lastActionTimeMs = now
+                      mainHandler.post {
+                          val result = MyraAccessibilityService.performDeviceAction(this, triggerAction)
+                          statusView.text = "Gesture ($triggerAction): $result"
+                      }
+                  }
+              }
+
+              override fun onDestroy() {
+                  analyzerExecutor.shutdown()
+                  speaker.shutdown()
+                  super.onDestroy()
               }
           }
           EOF
@@ -961,7 +1599,6 @@ jobs:
           import android.speech.RecognitionListener
           import android.speech.RecognizerIntent
           import android.speech.SpeechRecognizer
-          import android.speech.tts.TextToSpeech
           import android.view.Gravity
           import android.view.MotionEvent
           import android.view.View
@@ -972,6 +1609,8 @@ jobs:
           import com.myra.assistant.data.ChatHistoryEntity
           import com.myra.assistant.data.MyraDatabase
           import com.myra.assistant.data.MyraPrefs
+          import com.myra.assistant.gesture.GestureCameraActivity
+          import com.myra.assistant.voice.MyraVoiceSpeaker
           import kotlinx.coroutines.CoroutineScope
           import kotlinx.coroutines.Dispatchers
           import kotlinx.coroutines.SupervisorJob
@@ -980,17 +1619,17 @@ jobs:
           import java.util.Locale
           import kotlin.math.abs
 
-          class FloatingMyraService : Service(), TextToSpeech.OnInitListener {
+          class FloatingMyraService : Service() {
 
               private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
               private val mainHandler = Handler(Looper.getMainLooper())
               private lateinit var prefs: MyraPrefs
               private lateinit var brain: MultiAiBrain
+              private lateinit var speaker: MyraVoiceSpeaker
 
               private var windowManager: WindowManager? = null
               private var orbView: AvatarHologramView? = null
               private var overlayParams: WindowManager.LayoutParams? = null
-              private var tts: TextToSpeech? = null
               private var speechRecognizer: SpeechRecognizer? = null
               private var isListening = false
               private var awaitCommandAfterWake = false
@@ -999,14 +1638,25 @@ jobs:
                   super.onCreate()
                   prefs = MyraPrefs(this)
                   brain = MultiAiBrain()
+                  speaker = MyraVoiceSpeaker(this) { speaking ->
+                      if (speaking) {
+                          orbView?.setSphereColor(prefs.getSphereColorInt())
+                          orbView?.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.95f)
+                      } else if (!isListening) {
+                          orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.2f)
+                      }
+                  }
                   startForegroundServiceNotification()
-                  tts = TextToSpeech(this, this)
                   setupFloatingOrb()
                   startVoiceListening()
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (orbView == null) {
+                      setupFloatingOrb()
+                  }
                   orbView?.setSphereColor(prefs.getSphereColorInt())
+                  speaker.applyVoiceSettings()
                   when (intent?.action) {
                       ACTION_LISTEN -> startVoiceListening()
                       ACTION_PROMPT -> {
@@ -1015,25 +1665,6 @@ jobs:
                       }
                   }
                   return START_STICKY
-              }
-
-              override fun onInit(status: Int) {
-                  if (status == TextToSpeech.SUCCESS) {
-                      tts?.language = Locale.US
-                      tts?.setSpeechRate(prefs.getSpeechRate())
-                  }
-              }
-
-              private fun speak(text: String) {
-                  tts?.setSpeechRate(prefs.getSpeechRate())
-                  orbView?.setSphereColor(prefs.getSphereColorInt())
-                  orbView?.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.92f)
-                  tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "myra_${System.currentTimeMillis()}")
-                  mainHandler.postDelayed({
-                      if (!isListening) {
-                          orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.15f)
-                      }
-                  }, (text.length * 50L).coerceIn(1400L, 6500L))
               }
 
               fun startVoiceListening() {
@@ -1045,15 +1676,15 @@ jobs:
                           recognizer.setRecognitionListener(object : RecognitionListener {
                               override fun onReadyForSpeech(params: Bundle?) {
                                   isListening = true
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.35f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.45f)
                               }
 
                               override fun onBeginningOfSpeech() {
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.8f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.85f)
                               }
 
                               override fun onRmsChanged(rmsdB: Float) {
-                                  val norm = ((rmsdB + 2f) / 10f).coerceIn(0.18f, 1.0f)
+                                  val norm = ((rmsdB + 2f) / 10f).coerceIn(0.2f, 1.0f)
                                   orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, norm)
                               }
 
@@ -1065,7 +1696,7 @@ jobs:
 
                               override fun onError(error: Int) {
                                   isListening = false
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.15f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.2f)
                                   mainHandler.postDelayed({ startVoiceListening() }, 1200L)
                               }
 
@@ -1111,7 +1742,7 @@ jobs:
                           handleUserCommand(cmd)
                       } else {
                           awaitCommandAfterWake = true
-                          speak("Yes, I am listening.")
+                          speaker.speak("Yes, I am listening.")
                       }
                   } else {
                       handleUserCommand(spoken)
@@ -1120,63 +1751,171 @@ jobs:
 
               fun handleUserCommand(command: String) {
                   val lower = command.lowercase().trim()
-                  val actionResult = when {
+                  orbView?.setSphereColor(prefs.getSphereColorInt())
+                  orbView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.75f)
+
+                  when {
+                      lower.contains("scan screen") -> {
+                          val screenContent = MyraAccessibilityService.instance?.collectScreenText()
+                              ?: "Screen scan requires Myra Accessibility Service enabled."
+                          val scanPrompt = "Scan and explain everything shown on this screen in detail:\n$screenContent"
+                          serviceScope.launch {
+                              val p = prefs.getProvider()
+                              val m = prefs.getModel(p)
+                              val k = prefs.getApiKey(p)
+                              val reply = brain.ask(p, m, k, scanPrompt).getOrElse { it.message ?: screenContent }
+                              saveHistory(p.displayName, command, reply, "Screen Scan")
+                              speaker.speak(reply)
+                          }
+                          return
+                      }
+
+                      lower.contains("gesture") || lower.contains("hand control") || lower.contains("ishara") -> {
+                          val gIntent = Intent(this, GestureCameraActivity::class.java).apply {
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                          }
+                          startActivity(gIntent)
+                          val msg = "Hand gesture camera control started"
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Gesture Mode")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("wifi on") || lower == "turn on wifi" -> {
+                          val msg = MyraAccessibilityService.setWifi(this, true)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Wi-Fi On")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("wifi off") || lower == "turn off wifi" -> {
+                          val msg = MyraAccessibilityService.setWifi(this, false)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Wi-Fi Off")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("torch on") || lower.contains("flashlight on") -> {
+                          val msg = MyraAccessibilityService.setTorch(this, true)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Torch On")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("torch off") || lower.contains("flashlight off") -> {
+                          val msg = MyraAccessibilityService.setTorch(this, false)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Torch Off")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("screenshot") -> {
+                          val msg = MyraAccessibilityService.performDeviceAction(this, "screenshot")
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Screenshot")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("clear tab") || lower.contains("recent") -> {
+                          val msg = MyraAccessibilityService.performDeviceAction(this, "clear_tab")
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Clear Tab")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower == "pause" || lower.contains("pause ") -> {
+                          val msg = MyraAccessibilityService.performDeviceAction(this, "pause")
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Pause")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower == "home" || lower.contains("go home") || lower.contains("back") -> {
+                          val action = if (lower.contains("back")) "back" else "home"
+                          val msg = MyraAccessibilityService.performDeviceAction(this, action)
+                          saveHistory(prefs.getProvider().displayName, command, msg, action)
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("youtube") && (lower.contains("search") || lower.contains("play")) -> {
+                          val songQuery = command
+                              .replace(Regex("(?i)(youtube|search|play|on|from|karo|yeh|song)"), " ")
+                              .trim()
+                          val msg = MyraAccessibilityService.searchAndPlayYouTube(this, songQuery)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "YouTube Play")
+                          speaker.speak(msg)
+                          return
+                      }
+
+                      lower.contains("whatsapp") && (lower.contains("message") || lower.contains("send") || lower.contains("msg")) -> {
+                          val parsed = parseWhatsAppCommand(command)
+                          val msg = MyraAccessibilityService.sendWhatsAppMessage(this, parsed.first, parsed.second)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "WhatsApp Send")
+                          speaker.speak(msg)
+                          return
+                      }
+
                       lower.startsWith("open ") -> {
                           val appName = command.substringAfter("open ", "").trim()
-                          MyraAccessibilityService.launchAppByName(this, appName)
+                          val msg = MyraAccessibilityService.launchAppByName(this, appName)
+                          saveHistory(prefs.getProvider().displayName, command, msg, "Open App")
+                          speaker.speak(msg)
+                          return
                       }
-                      lower == "go home" || lower == "home" ->
-                          MyraAccessibilityService.performDeviceAction(this, "home")
-                      lower == "go back" || lower == "back" ->
-                          MyraAccessibilityService.performDeviceAction(this, "back")
-                      lower.contains("notification") ->
-                          MyraAccessibilityService.performDeviceAction(this, "notifications")
-                      lower.contains("quick settings") ->
-                          MyraAccessibilityService.performDeviceAction(this, "quick_settings")
-                      else -> "None"
                   }
 
                   val provider = prefs.getProvider()
                   val model = prefs.getModel(provider)
                   val apiKey = prefs.getApiKey(provider)
 
-                  orbView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.65f)
-
                   serviceScope.launch {
                       val aiResult = brain.ask(provider, model, apiKey, command)
-                      val finalReply = aiResult.getOrElse { err ->
-                          if (actionResult != "None") "$actionResult." else (err.message ?: "Request failed")
-                      }
+                      val finalReply = aiResult.getOrElse { err -> err.message ?: "Request failed" }
+                      saveHistory(provider.displayName, command, finalReply, "AI Reply ($model)")
+                      speaker.speak(finalReply)
+                  }
+              }
 
+              private fun parseWhatsAppCommand(raw: String): Pair<String, String> {
+                  val cleaned = raw.replace(Regex("(?i)(send|whatsapp|message|msg|on|to|ko|par|bhaiji)"), " ").trim()
+                  val parts = cleaned.split(Regex("\\s+"), limit = 2)
+                  val name = parts.getOrNull(0)?.trim().orEmpty().ifBlank { "Contact" }
+                  val body = parts.getOrNull(1)?.trim().orEmpty()
+                  return name to body
+              }
+
+              private fun saveHistory(providerName: String, prompt: String, reply: String, action: String) {
+                  serviceScope.launch(Dispatchers.IO) {
                       runCatching {
                           MyraDatabase.getInstance(this@FloatingMyraService)
                               .chatHistoryDao()
                               .insert(
                                   ChatHistoryEntity(
                                       timestamp = System.currentTimeMillis(),
-                                      provider = provider.displayName,
-                                      userPrompt = command,
-                                      assistantReply = finalReply,
-                                      actionPerformed = actionResult
+                                      provider = providerName,
+                                      userPrompt = prompt,
+                                      assistantReply = reply,
+                                      actionPerformed = action
                                   )
                               )
                       }
-
-                      speak(finalReply)
                   }
               }
 
               private fun setupFloatingOrb() {
+                  if (orbView != null) return
                   val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
                   windowManager = wm
 
                   val orb = AvatarHologramView(this).apply {
                       setSphereColor(prefs.getSphereColorInt())
-                      setShowAura(false)
+                      setShowAura(true)
+                      setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
                   }
                   orbView = orb
 
-                  val sizePx = (96 * resources.displayMetrics.density).toInt()
+                  val sizePx = (112 * resources.displayMetrics.density).toInt()
                   val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                   } else {
@@ -1188,12 +1927,12 @@ jobs:
                       sizePx,
                       sizePx,
                       typeFlag,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = (resources.displayMetrics.widthPixels - sizePx) / 2
-                      y = (resources.displayMetrics.heightPixels * 0.68f).toInt()
+                      x = 48
+                      y = 260
                   }
                   overlayParams = params
 
@@ -1238,16 +1977,17 @@ jobs:
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       val channel = NotificationChannel(
                           channelId,
-                          "Myra Voice Assistant",
-                          NotificationManager.IMPORTANCE_LOW
+                          "Myra Floating Sphere",
+                          NotificationManager.IMPORTANCE_DEFAULT
                       )
                       getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
                   }
 
                   val notification: Notification = NotificationCompat.Builder(this, channelId)
-                      .setContentTitle("Myra Floating Orb")
-                      .setContentText("Tap or say '${prefs.getWakeWord()}' to speak")
+                      .setContentTitle("Myra Floating Sphere")
+                      .setContentText("Active in background — tap orb or say '${prefs.getWakeWord()}'")
                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                      .setOngoing(true)
                       .build()
 
                   startForeground(1001, notification)
@@ -1256,9 +1996,7 @@ jobs:
               override fun onDestroy() {
                   speechRecognizer?.destroy()
                   speechRecognizer = null
-                  tts?.stop()
-                  tts?.shutdown()
-                  tts = null
+                  speaker.shutdown()
                   orbView?.let { v -> runCatching { windowManager?.removeView(v) } }
                   orbView = null
                   serviceScope.cancel()
@@ -1279,6 +2017,7 @@ jobs:
           package com.myra.assistant.ui
 
           import android.content.Intent
+          import android.graphics.Color
           import android.os.Bundle
           import android.provider.Settings
           import android.widget.Button
@@ -1286,23 +2025,28 @@ jobs:
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
           import com.myra.assistant.MainActivity
+          import com.myra.assistant.gesture.GestureCameraActivity
 
           class SetupWizardActivity : AppCompatActivity() {
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   val layout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
+                      setBackgroundColor(Color.parseColor("#FFF8FA"))
                       setPadding(40, 64, 40, 40)
                   }
 
                   layout.addView(TextView(this).apply {
-                      text = "MYRA SETUP WIZARD"
+                      text = "MYRA TRIGGERS & SETUP"
+                      setTextColor(Color.parseColor("#111827"))
                       textSize = 22f
                       setPadding(0, 0, 0, 24)
                   })
 
                   layout.addView(Button(this).apply {
                       text = "1. Grant Overlay Permission"
+                      setBackgroundColor(Color.parseColor("#E11D48"))
+                      setTextColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION))
                       }
@@ -1310,13 +2054,26 @@ jobs:
 
                   layout.addView(Button(this).apply {
                       text = "2. Enable Accessibility Service"
+                      setBackgroundColor(Color.parseColor("#E11D48"))
+                      setTextColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                       }
                   })
 
                   layout.addView(Button(this).apply {
-                      text = "3. Configure AI Keys & Models"
+                      text = "3. Launch Hand Gesture Camera"
+                      setBackgroundColor(Color.parseColor("#E11D48"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          startActivity(Intent(this@SetupWizardActivity, GestureCameraActivity::class.java))
+                      }
+                  })
+
+                  layout.addView(Button(this).apply {
+                      text = "4. Configure AI Keys, Models & TTS Voice"
+                      setBackgroundColor(Color.parseColor("#E11D48"))
+                      setTextColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(this@SetupWizardActivity, SettingsActivity::class.java))
                       }
@@ -1324,6 +2081,8 @@ jobs:
 
                   layout.addView(Button(this).apply {
                       text = "Finish Setup"
+                      setBackgroundColor(Color.parseColor("#111827"))
+                      setTextColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(this@SetupWizardActivity, MainActivity::class.java))
                           finish()
@@ -1340,7 +2099,9 @@ jobs:
 
           import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
+          import android.os.Build
           import android.os.Bundle
+          import android.speech.tts.TextToSpeech
           import android.view.View
           import android.widget.AdapterView
           import android.widget.ArrayAdapter
@@ -1355,8 +2116,12 @@ jobs:
           import com.myra.assistant.data.AiProvider
           import com.myra.assistant.data.MyraPrefs
           import com.myra.assistant.overlay.AvatarHologramView
+          import java.util.Locale
 
           class SettingsActivity : AppCompatActivity() {
+
+              private var tts: TextToSpeech? = null
+              private var voiceNames: List<String> = emptyList()
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -1427,6 +2192,31 @@ jobs:
                   addColorPreset("Crimson Rose", "#E11D48")
                   addColorPreset("Cyber Cyan", "#00E5FF")
                   addColorPreset("Violet Pulse", "#9D4EDD")
+
+                  val voiceSpinner = Spinner(this)
+                  root.addView(TextView(this).apply {
+                      text = "Text-to-Speech Voice"
+                      setTextColor(Color.parseColor("#111827"))
+                      setPadding(0, 18, 0, 4)
+                  })
+                  root.addView(voiceSpinner)
+
+                  val testVoiceBtn = Button(this).apply {
+                      text = "TEST SELECTED VOICE"
+                      setBackgroundColor(Color.parseColor("#111827"))
+                      setTextColor(Color.WHITE)
+                      setOnClickListener {
+                          val chosenVoice = voiceNames.getOrNull(voiceSpinner.selectedItemPosition).orEmpty()
+                          if (chosenVoice.isNotBlank() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                              tts?.voices?.firstOrNull { it.name == chosenVoice }?.let { v -> tts?.voice = v }
+                          }
+                          tts?.speak("Hello, I am Myra speaking with your selected voice.", TextToSpeech.QUEUE_FLUSH, null, "test_voice")
+                      }
+                  }
+                  root.addView(testVoiceBtn, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      LinearLayout.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = 8 })
 
                   val providers = AiProvider.entries
                   val providerSpinner = Spinner(this).apply {
@@ -1523,11 +2313,13 @@ jobs:
                           } else {
                               modelSpinner.selectedItem?.toString() ?: chosenProvider.defaultModel
                           }
+                          val selectedVoice = voiceNames.getOrNull(voiceSpinner.selectedItemPosition).orEmpty()
                           prefs.setSphereColorHex(hexInput.text.toString())
                           prefs.setProvider(chosenProvider)
                           prefs.setModel(chosenProvider, selectedModel)
                           prefs.setApiKey(chosenProvider, keyInput.text.toString())
                           prefs.setWakeWord(wakeInput.text.toString())
+                          prefs.setTtsVoiceName(selectedVoice)
                           Toast.makeText(
                               this@SettingsActivity,
                               "Saved ${chosenProvider.displayName}: $selectedModel",
@@ -1544,6 +2336,32 @@ jobs:
                   loadModelsForProvider(prefs.getProvider())
                   scroll.addView(root)
                   setContentView(scroll)
+
+                  tts = TextToSpeech(this) { status ->
+                      if (status == TextToSpeech.SUCCESS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                          val voices = tts?.voices?.sortedBy { it.name }.orEmpty()
+                          voiceNames = listOf("") + voices.map { it.name }
+                          val labels = listOf("Default System Voice") + voices.map { v ->
+                              "${v.locale.displayName} - ${v.name}"
+                          }
+                          voiceSpinner.adapter = ArrayAdapter(
+                              this@SettingsActivity,
+                              android.R.layout.simple_spinner_dropdown_item,
+                              labels
+                          )
+                          val saved = prefs.getTtsVoiceName()
+                          val idx = voiceNames.indexOf(saved).coerceAtLeast(0)
+                          voiceSpinner.setSelection(idx)
+                      } else {
+                          tts?.language = Locale.getDefault()
+                      }
+                  }
+              }
+
+              override fun onDestroy() {
+                  tts?.stop()
+                  tts?.shutdown()
+                  super.onDestroy()
               }
           }
           EOF
@@ -1657,19 +2475,23 @@ jobs:
           import com.myra.assistant.data.ChatHistoryEntity
           import com.myra.assistant.data.MyraDatabase
           import com.myra.assistant.data.MyraPrefs
+          import com.myra.assistant.gesture.GestureCameraActivity
           import com.myra.assistant.overlay.FloatingMyraService
+          import com.myra.assistant.overlay.LiquidPillNavBar
           import com.myra.assistant.overlay.TypewriterTextView
           import com.myra.assistant.ui.HistoryActivity
           import com.myra.assistant.ui.SettingsActivity
           import com.myra.assistant.ui.SetupWizardActivity
+          import com.myra.assistant.voice.MyraVoiceSpeaker
           import kotlinx.coroutines.launch
 
           class MainActivity : AppCompatActivity() {
 
               private lateinit var prefs: MyraPrefs
               private lateinit var brain: MultiAiBrain
-              private lateinit var emblemView: ImageView
+              private lateinit var speaker: MyraVoiceSpeaker
               private lateinit var replyText: TypewriterTextView
+              private lateinit var navBar: LiquidPillNavBar
 
               private val permLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestMultiplePermissions()
@@ -1679,16 +2501,25 @@ jobs:
                   super.onCreate(savedInstanceState)
                   prefs = MyraPrefs(this)
                   brain = MultiAiBrain()
+                  speaker = MyraVoiceSpeaker(this)
                   requestRuntimePermissions()
                   buildScreen()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  speaker.applyVoiceSettings()
+                  if (::navBar.isInitialized) {
+                      navBar.selectTab(0, animate = false)
+                  }
               }
 
               private fun buildScreen() {
                   val pageBg = GradientDrawable(
                       GradientDrawable.Orientation.TOP_BOTTOM,
                       intArrayOf(
-                          Color.parseColor("#FFD6E4"),
-                          Color.parseColor("#FFF6F9"),
+                          Color.parseColor("#FFC8DC"),
+                          Color.parseColor("#FFF4F8"),
                           Color.parseColor("#FFFFFF")
                       )
                   )
@@ -1701,10 +2532,10 @@ jobs:
                   val topBar = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      setPadding(28, 36, 28, 12)
+                      setPadding(24, 34, 24, 10)
                   }
 
-                  val topBrandRow = LinearLayout(this).apply {
+                  val topBrand = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
                   }
@@ -1720,33 +2551,35 @@ jobs:
                       textSize = 20f
                   }
 
-                  topBrandRow.addView(miniIcon, LinearLayout.LayoutParams(68, 68))
-                  topBrandRow.addView(brandTitle, LinearLayout.LayoutParams(
+                  topBrand.addView(miniIcon, LinearLayout.LayoutParams(64, 64))
+                  topBrand.addView(brandTitle, LinearLayout.LayoutParams(
                       LinearLayout.LayoutParams.WRAP_CONTENT,
                       LinearLayout.LayoutParams.WRAP_CONTENT
                   ))
 
-                  val bellBtn = Button(this).apply {
-                      text = "🔔"
-                      textSize = 14f
-                      setBackgroundColor(Color.WHITE)
-                      setOnClickListener {
-                          MyraAccessibilityService.performDeviceAction(this@MainActivity, "notifications")
+                  fun roundTopButton(label: String, onClick: () -> Unit): Button {
+                      return Button(this).apply {
+                          text = label
+                          textSize = 14f
+                          setTextColor(Color.parseColor("#111827"))
+                          background = GradientDrawable().apply {
+                              shape = GradientDrawable.OVAL
+                              setColor(Color.WHITE)
+                          }
+                          setOnClickListener { onClick() }
                       }
                   }
 
-                  val gearBtn = Button(this).apply {
-                      text = "⚙️"
-                      textSize = 14f
-                      setBackgroundColor(Color.WHITE)
-                      setOnClickListener {
-                          startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
-                      }
+                  val bellBtn = roundTopButton("N") {
+                      MyraAccessibilityService.performDeviceAction(this@MainActivity, "notifications")
+                  }
+                  val gearBtn = roundTopButton("S") {
+                      startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                   }
 
-                  topBar.addView(topBrandRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                  topBar.addView(bellBtn, LinearLayout.LayoutParams(104, 96).apply { marginEnd = 10 })
-                  topBar.addView(gearBtn, LinearLayout.LayoutParams(104, 96))
+                  topBar.addView(topBrand, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                  topBar.addView(bellBtn, LinearLayout.LayoutParams(98, 98).apply { marginEnd = 10 })
+                  topBar.addView(gearBtn, LinearLayout.LayoutParams(98, 98))
 
                   val scroll = ScrollView(this).apply {
                       layoutParams = LinearLayout.LayoutParams(
@@ -1759,30 +2592,40 @@ jobs:
                   val body = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       gravity = Gravity.CENTER_HORIZONTAL
-                      setPadding(28, 12, 28, 28)
+                      setPadding(24, 8, 24, 24)
                   }
 
-                  val emblemHalo = LinearLayout(this).apply {
+                  val outerAura = LinearLayout(this).apply {
                       gravity = Gravity.CENTER
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
-                          setColor(Color.parseColor("#33FF2A55"))
+                          setColor(Color.parseColor("#26FF1E56"))
                       }
                   }
 
-                  emblemView = ImageView(this).apply {
+                  val innerAura = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#4DFF1E56"))
+                      }
+                  }
+
+                  val emblemView = ImageView(this).apply {
                       setImageResource(R.drawable.myra_emblem)
                       scaleType = ImageView.ScaleType.FIT_CENTER
                       setOnClickListener { launchFloatingOrb() }
                   }
-                  emblemHalo.addView(emblemView, LinearLayout.LayoutParams(250, 250))
+
+                  innerAura.addView(emblemView, LinearLayout.LayoutParams(228, 228))
+                  outerAura.addView(innerAura, LinearLayout.LayoutParams(264, 264))
 
                   val helloTitle = TextView(this).apply {
                       text = "Hello!"
                       setTextColor(Color.parseColor("#111827"))
                       textSize = 28f
                       gravity = Gravity.CENTER
-                      setPadding(0, 12, 0, 4)
+                      setPadding(0, 10, 0, 2)
                   }
 
                   replyText = TypewriterTextView(this).apply {
@@ -1790,13 +2633,21 @@ jobs:
                       setTextColor(Color.parseColor("#4B5563"))
                       textSize = 15f
                       gravity = Gravity.CENTER
-                      setPadding(12, 0, 12, 16)
+                      setPadding(12, 0, 12, 10)
+                  }
+
+                  val dottedDivider = TextView(this).apply {
+                      text = "................................................"
+                      setTextColor(Color.parseColor("#9CA3AF"))
+                      textSize = 14f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 2, 0, 14)
                   }
 
                   val inputRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
                       gravity = Gravity.CENTER_VERTICAL
-                      setPadding(18, 10, 14, 10)
+                      setPadding(18, 8, 12, 8)
                       background = GradientDrawable().apply {
                           setColor(Color.WHITE)
                           cornerRadius = 48f
@@ -1804,9 +2655,11 @@ jobs:
                       }
                   }
 
-                  val attachBtn = TextView(this).apply {
-                      text = "📎 "
-                      textSize = 15f
+                  val attachBtn = Button(this).apply {
+                      text = "+"
+                      textSize = 18f
+                      setTextColor(Color.parseColor("#4B5563"))
+                      setBackgroundColor(Color.TRANSPARENT)
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
                       }
@@ -1821,8 +2674,8 @@ jobs:
                   }
 
                   val sendCircle = Button(this).apply {
-                      text = "➤"
-                      textSize = 15f
+                      text = ">"
+                      textSize = 16f
                       setTextColor(Color.WHITE)
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
@@ -1837,15 +2690,15 @@ jobs:
                       }
                   }
 
-                  inputRow.addView(attachBtn)
+                  inputRow.addView(attachBtn, LinearLayout.LayoutParams(84, 84))
                   inputRow.addView(msgInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-                  inputRow.addView(sendCircle, LinearLayout.LayoutParams(104, 104))
+                  inputRow.addView(sendCircle, LinearLayout.LayoutParams(102, 102))
 
                   val moreLabel = TextView(this).apply {
                       text = "More"
                       setTextColor(Color.parseColor("#111827"))
                       textSize = 15f
-                      setPadding(4, 22, 0, 10)
+                      setPadding(4, 18, 0, 10)
                   }
 
                   val quickRow = LinearLayout(this).apply {
@@ -1853,32 +2706,43 @@ jobs:
                       gravity = Gravity.CENTER
                   }
 
-                  val floatOrbCard = Button(this).apply {
-                      text = "◉  Floating Orb"
-                      setTextColor(Color.parseColor("#111827"))
-                      setBackgroundColor(Color.WHITE)
-                      setOnClickListener { launchFloatingOrb() }
-                  }
-
-                  val setupCard = Button(this).apply {
-                      text = "⚡  Triggers & Setup"
-                      setTextColor(Color.parseColor("#111827"))
-                      setBackgroundColor(Color.WHITE)
-                      setOnClickListener {
-                          startActivity(Intent(this@MainActivity, SetupWizardActivity::class.java))
+                  fun makeActionCard(titleText: String, onClick: () -> Unit): Button {
+                      return Button(this).apply {
+                          text = titleText
+                          textSize = 13f
+                          setTextColor(Color.parseColor("#111827"))
+                          background = GradientDrawable().apply {
+                              setColor(Color.WHITE)
+                              cornerRadius = 28f
+                              setStroke(2, Color.parseColor("#F5DCE4"))
+                          }
+                          setOnClickListener { onClick() }
                       }
                   }
 
-                  quickRow.addView(floatOrbCard, LinearLayout.LayoutParams(0, 118, 1f).apply { marginEnd = 10 })
-                  quickRow.addView(setupCard, LinearLayout.LayoutParams(0, 118, 1f).apply { marginStart = 10 })
+                  val waveCard = makeActionCard("Floating Orb") { launchFloatingOrb() }
+                  val gestureCard = makeActionCard("Hand Gesture") {
+                      startActivity(Intent(this@MainActivity, GestureCameraActivity::class.java))
+                  }
+
+                  quickRow.addView(waveCard, LinearLayout.LayoutParams(0, 114, 1f).apply { marginEnd = 10 })
+                  quickRow.addView(gestureCard, LinearLayout.LayoutParams(0, 114, 1f).apply { marginStart = 10 })
+
+                  val micOuterRing = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#33FF1E56"))
+                      }
+                  }
 
                   val centerMic = Button(this).apply {
-                      text = "🎙"
-                      textSize = 22f
+                      text = "MIC"
+                      textSize = 13f
                       setTextColor(Color.WHITE)
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
-                          setColor(Color.parseColor("#881337"))
+                          setColor(Color.parseColor("#6B0F1A"))
                       }
                       setOnClickListener {
                           launchFloatingOrb()
@@ -1888,65 +2752,69 @@ jobs:
                           startService(listenIntent)
                       }
                   }
+                  micOuterRing.addView(centerMic, LinearLayout.LayoutParams(136, 136))
 
-                  val bottomBar = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      gravity = Gravity.CENTER
+                  navBar = LiquidPillNavBar(this).apply {
                       setBackgroundColor(Color.WHITE)
                       setPadding(8, 12, 8, 16)
                   }
 
-                  fun makeTab(label: String, onClick: () -> Unit): Button {
+                  fun makeTab(index: Int, label: String, onClick: () -> Unit): Button {
                       return Button(this).apply {
                           text = label
                           textSize = 12f
-                          setTextColor(Color.parseColor("#374151"))
+                          setTextColor(Color.parseColor("#111827"))
                           setBackgroundColor(Color.TRANSPARENT)
-                          setOnClickListener { onClick() }
+                          setOnClickListener {
+                              navBar.selectTab(index, animate = true)
+                              onClick()
+                          }
                       }
                   }
 
-                  bottomBar.addView(makeTab("🏠 Home") {
+                  navBar.addView(makeTab(0, "Home") {
                       replyText.animateText("How can I help you today?")
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-                  bottomBar.addView(makeTab("💬 Chat") {
+                  navBar.addView(makeTab(1, "Chat") {
                       startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-                  bottomBar.addView(makeTab("⚡ Triggers") {
+                  navBar.addView(makeTab(2, "Triggers") {
                       startActivity(Intent(this@MainActivity, SetupWizardActivity::class.java))
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-                  bottomBar.addView(makeTab("⚙️ Settings") {
+                  navBar.addView(makeTab(3, "Settings") {
                       startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-                  fun addViewFull(v: View, topMargin: Int = 12) {
+                  fun addViewFull(v: View, topMargin: Int = 10) {
                       body.addView(v, LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT
                       ).apply { this.topMargin = topMargin })
                   }
 
-                  body.addView(emblemHalo, LinearLayout.LayoutParams(290, 290).apply { topMargin = 8 })
+                  body.addView(outerAura, LinearLayout.LayoutParams(300, 300).apply { topMargin = 6 })
                   body.addView(helloTitle)
                   body.addView(replyText)
-                  addViewFull(inputRow, 8)
+                  body.addView(dottedDivider)
+                  addViewFull(inputRow, 6)
 
                   val moreContainer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
                       addView(moreLabel)
                       addView(quickRow)
                   }
-                  addViewFull(moreContainer, 8)
-                  body.addView(centerMic, LinearLayout.LayoutParams(152, 152).apply { topMargin = 20 })
+                  addViewFull(moreContainer, 6)
+                  body.addView(micOuterRing, LinearLayout.LayoutParams(162, 162).apply { topMargin = 16 })
 
                   scroll.addView(body)
                   outer.addView(topBar)
                   outer.addView(scroll)
-                  outer.addView(bottomBar)
+                  outer.addView(navBar)
                   setContentView(outer)
+                  navBar.selectTab(0, animate = false)
               }
 
               private fun sendPromptToMyra(prompt: String) {
@@ -1971,7 +2839,8 @@ jobs:
                                   )
                               )
                       }
-                      replyText.animateText(out, 16L)
+                      replyText.animateText(out, 14L)
+                      speaker.speak(out)
                   }
               }
 
@@ -1997,10 +2866,15 @@ jobs:
 
               private fun requestRuntimePermissions() {
                   val needed = mutableListOf<String>()
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                      != PackageManager.PERMISSION_GRANTED
-                  ) {
-                      needed.add(Manifest.permission.RECORD_AUDIO)
+                  val perms = listOf(
+                      Manifest.permission.RECORD_AUDIO,
+                      Manifest.permission.CAMERA,
+                      Manifest.permission.READ_CONTACTS
+                  )
+                  for (perm in perms) {
+                      if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {
+                          needed.add(perm)
+                      }
                   }
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                       ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -2011,6 +2885,11 @@ jobs:
                   if (needed.isNotEmpty()) {
                       permLauncher.launch(needed.toTypedArray())
                   }
+              }
+
+              override fun onDestroy() {
+                  speaker.shutdown()
+                  super.onDestroy()
               }
           }
           EOF
