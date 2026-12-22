@@ -29,9 +29,14 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android environment and folders
+      - name: Setup Android environment, gradle.properties, and folders
         run: |
           echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
+          cat << 'EOF' > gradle.properties
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          android.useAndroidX=true
+          android.nonTransitiveRClass=true
+          EOF
           mkdir -p app/src/main/assets/models
           mkdir -p app/src/main/res/mipmap-mdpi app/src/main/res/mipmap-hdpi app/src/main/res/mipmap-xhdpi app/src/main/res/mipmap-xxhdpi app/src/main/res/mipmap-xxxhdpi
           if [ ! -f "./gradlew" ]; then
