@@ -32,6 +32,7 @@ jobs:
       - name: Generate full Myra app source, futuristic UI, Room, AI, Voice, and Accessibility
         run: |
           rm -rf app/src/main/res/mipmap-*
+          rm -f app/src/main/java/com/myra/assistant/data/ChatStore.kt
           printf 'sdk.dir=/usr/local/lib/android/sdk\n' > local.properties
           printf 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
 
@@ -922,6 +923,8 @@ jobs:
                                   hologramView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, norm)
                               }
 
+                              override fun onBufferReceived(buffer: ByteArray?) = Unit
+
                               override fun onEndOfSpeech() {
                                   isListening = false
                               }
@@ -1368,6 +1371,7 @@ jobs:
           import android.widget.TextView
           import androidx.appcompat.app.AppCompatActivity
           import androidx.lifecycle.lifecycleScope
+          import com.myra.assistant.data.ChatHistoryEntity
           import com.myra.assistant.data.MyraDatabase
           import kotlinx.coroutines.launch
           import java.text.SimpleDateFormat
@@ -1407,11 +1411,11 @@ jobs:
 
                   fun refreshList() {
                       lifecycleScope.launch {
-                          val items = db.chatHistoryDao().getRecent()
+                          val items: List<ChatHistoryEntity> = db.chatHistoryDao().getRecent()
                           listView.text = if (items.isEmpty()) {
                               "No conversations recorded yet."
                           } else {
-                              items.joinToString("\n\n") { row ->
+                              items.joinToString("\n\n") { row: ChatHistoryEntity ->
                                   "[${sdf.format(Date(row.timestamp))}] (${row.provider})\nYou: ${row.userPrompt}\nMyra: ${row.assistantReply}\nAction: ${row.actionPerformed}"
                               }
                           }
