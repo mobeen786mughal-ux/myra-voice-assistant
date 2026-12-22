@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate full Myra app source, futuristic UI, Room, AI, Voice, and Accessibility
+      - name: Generate Myra app UI, customizable particle sphere, and floating orb
         run: |
           rm -rf app/src/main/res/mipmap-*
           rm -f app/src/main/java/com/myra/assistant/data/ChatStore.kt
@@ -74,69 +74,13 @@ jobs:
             sed -i "s/id('org.jetbrains.kotlin.android') version '2.0.21'/id('org.jetbrains.kotlin.android') version '1.9.25'/g" build.gradle.kts
           fi
 
-          python3 - << 'EOF'
-          import json, os, struct
-
-          os.makedirs("app/src/main/assets/models", exist_ok=True)
-          gltf = {
-              "asset": {"version": "2.0", "generator": "MyraCoreGenerator"},
-              "scenes": [{"nodes": [0]}],
-              "nodes": [{"name": "MyraCoreNode", "mesh": 0}],
-              "meshes": [{
-                  "name": "MyraCoreMesh",
-                  "primitives": [{"attributes": {"POSITION": 0}, "indices": 1}]
-              }],
-              "buffers": [{"byteLength": 108}],
-              "bufferViews": [
-                  {"buffer": 0, "byteOffset": 0, "byteLength": 96, "target": 34962},
-                  {"buffer": 0, "byteOffset": 96, "byteLength": 12, "target": 34963}
-              ],
-              "accessors": [
-                  {
-                      "bufferView": 0,
-                      "componentType": 5126,
-                      "count": 8,
-                      "type": "VEC3",
-                      "max": [0.5, 0.5, 0.5],
-                      "min": [-0.5, -0.5, -0.5]
-                  },
-                  {
-                      "bufferView": 1,
-                      "componentType": 5123,
-                      "count": 6,
-                      "type": "SCALAR",
-                      "max": [7],
-                      "min": [0]
-                  }
-              ]
-          }
-          json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
-          while len(json_bytes) % 4 != 0:
-              json_bytes += b" "
-
-          verts = [
-              (-0.5, -0.5, -0.5), (0.5, -0.5, -0.5), (0.5, 0.5, -0.5), (-0.5, 0.5, -0.5),
-              (-0.5, -0.5,  0.5), (0.5, -0.5,  0.5), (0.5, 0.5,  0.5), (-0.5, 0.5,  0.5),
-          ]
-          bin_bytes = b"".join(struct.pack("<fff", *v) for v in verts) + struct.pack("<HHHHHH", 0, 1, 2, 0, 2, 3)
-
-          total_len = 12 + 8 + len(json_bytes) + 8 + len(bin_bytes)
-          glb = (
-              struct.pack("<III", 0x46546C67, 2, total_len)
-              + struct.pack("<II", len(json_bytes), 0x4E4F534A) + json_bytes
-              + struct.pack("<II", len(bin_bytes), 0x004E4942) + bin_bytes
-          )
-          with open("app/src/main/assets/models/myra_model.glb", "wb") as f:
-              f.write(glb)
-          EOF
-
           cat << 'EOF' > app/src/main/res/values/themes.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="Theme.MyraFuturistic" parent="Theme.Material3.DayNight.NoActionBar">
-                  <item name="android:colorBackground">#050811</item>
-                  <item name="colorPrimary">#00F5D4</item>
-                  <item name="colorSecondary">#7B2CBF</item>
+                  <item name="android:colorBackground">#FFF7F8FA</item>
+                  <item name="colorPrimary">#E11D48</item>
+                  <item name="colorSecondary">#00FF66</item>
               </style>
           </resources>
           EOF
@@ -239,6 +183,7 @@ jobs:
           package com.myra.assistant.data
 
           import android.content.Context
+          import android.graphics.Color
 
           class MyraPrefs(context: Context) {
               private val prefs = context.getSharedPreferences("myra_prefs", Context.MODE_PRIVATE)
@@ -283,6 +228,19 @@ jobs:
 
               fun setSpeechRate(rate: Float) {
                   prefs.edit().putFloat("speech_rate", rate.coerceIn(0.5f, 2.0f)).apply()
+              }
+
+              fun getSphereColorHex(): String {
+                  return prefs.getString("sphere_color_hex", "#00FF66")?.trim()?.ifBlank { "#00FF66" } ?: "#00FF66"
+              }
+
+              fun setSphereColorHex(hex: String) {
+                  val normalized = if (hex.startsWith("#")) hex.trim() else "#${hex.trim()}"
+                  prefs.edit().putString("sphere_color_hex", normalized).apply()
+              }
+
+              fun getSphereColorInt(): Int {
+                  return runCatching { Color.parseColor(getSphereColorHex()) }.getOrDefault(Color.parseColor("#00FF66"))
               }
           }
           EOF
@@ -490,7 +448,7 @@ jobs:
 
                   runCatching {
                       val systemPrompt =
-                          "You are Myra, a fast futuristic voice assistant on Android. Reply concisely and clearly."
+                          "You are Myra, a helpful AI voice assistant on Android. Reply concisely and clearly."
 
                       val request = when (provider) {
                           AiProvider.GEMINI -> {
@@ -655,12 +613,17 @@ jobs:
           import android.graphics.Canvas
           import android.graphics.Color
           import android.graphics.Paint
-          import android.graphics.Path
+          import android.graphics.RadialGradient
+          import android.graphics.Shader
           import android.util.AttributeSet
           import android.view.View
           import android.view.animation.LinearInterpolator
+          import kotlin.math.PI
+          import kotlin.math.abs
+          import kotlin.math.acos
           import kotlin.math.cos
           import kotlin.math.sin
+          import kotlin.math.sqrt
 
           class AvatarHologramView @JvmOverloads constructor(
               context: Context,
@@ -671,45 +634,61 @@ jobs:
 
               private var state: AvatarState = AvatarState.IDLE
               private var phase: Float = 0f
-              private var audioLevel: Float = 0.25f
+              private var targetLevel: Float = 0.15f
+              private var smoothLevel: Float = 0.15f
+              private var sphereColor: Int = Color.parseColor("#00FF66")
+              private var showAura: Boolean = false
 
-              private val outerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  style = Paint.Style.STROKE
-                  strokeWidth = 4f
-                  color = Color.parseColor("#00F5D4")
-              }
+              private val particleCount = 480
+              private val baseX = FloatArray(particleCount)
+              private val baseY = FloatArray(particleCount)
+              private val baseZ = FloatArray(particleCount)
+              private val seed = FloatArray(particleCount)
 
-              private val innerRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  style = Paint.Style.STROKE
-                  strokeWidth = 3f
-                  color = Color.parseColor("#9B5DE5")
-              }
-
-              private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+              private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                   style = Paint.Style.FILL
-                  color = Color.parseColor("#3300F5D4")
+              }
+              private val auraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                  style = Paint.Style.FILL
               }
 
-              private val wirePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                  style = Paint.Style.STROKE
-                  strokeWidth = 3.5f
-                  color = Color.parseColor("#00BBF9")
-              }
-
-              private val animator = ValueAnimator.ofFloat(0f, (Math.PI * 2).toFloat()).apply {
-                  duration = 2800L
+              private val animator = ValueAnimator.ofFloat(0f, (PI * 2.0).toFloat()).apply {
+                  duration = 5600L
                   repeatCount = ValueAnimator.INFINITE
                   interpolator = LinearInterpolator()
                   addUpdateListener { anim ->
                       phase = anim.animatedValue as Float
+                      smoothLevel += (targetLevel - smoothLevel) * 0.25f
                       invalidate()
                   }
               }
 
+              init {
+                  val goldenAngle = PI * (3.0 - sqrt(5.0))
+                  for (i in 0 until particleCount) {
+                      val t = (i + 0.5) / particleCount
+                      val phi = acos(1.0 - 2.0 * t)
+                      val theta = goldenAngle * i
+                      baseX[i] = (sin(phi) * cos(theta)).toFloat()
+                      baseY[i] = (cos(phi)).toFloat()
+                      baseZ[i] = (sin(phi) * sin(theta)).toFloat()
+                      seed[i] = ((i * 37) % 100) / 100f
+                  }
+              }
+
+              fun setSphereColor(color: Int) {
+                  sphereColor = color
+                  invalidate()
+              }
+
+              fun setShowAura(enabled: Boolean) {
+                  showAura = enabled
+                  invalidate()
+              }
+
               fun setAvatarState(newState: AvatarState, level: Float = 0.35f) {
                   state = newState
-                  audioLevel = level.coerceIn(0.1f, 1.0f)
-                  invalidate()
+                  targetLevel = level.coerceIn(0.1f, 1.0f)
               }
 
               override fun onAttachedToWindow() {
@@ -726,76 +705,76 @@ jobs:
                   super.onDraw(canvas)
                   val cx = width / 2f
                   val cy = height / 2f
-                  val baseR = (minOf(width, height) * 0.34f).coerceAtLeast(24f)
+                  val baseRadius = (minOf(width, height) * 0.38f).coerceAtLeast(28f)
 
-                  val pulseScale = when (state) {
-                      AvatarState.IDLE -> 1f + 0.05f * sin(phase)
-                      AvatarState.LISTENING -> 1f + 0.16f * sin(phase * 2.5f) * (0.5f + audioLevel)
-                      AvatarState.THINKING -> 1f + 0.1f * cos(phase * 3f)
-                      AvatarState.SPEAKING -> 1f + 0.18f * sin(phase * 4f)
+                  val beatMultiplier = when (state) {
+                      AvatarState.IDLE -> 1f + 0.03f * sin(phase * 2f)
+                      AvatarState.LISTENING -> 1f + 0.14f * smoothLevel * (0.6f + 0.4f * sin(phase * 8f))
+                      AvatarState.THINKING -> 1f + 0.08f * sin(phase * 6f)
+                      AvatarState.SPEAKING -> 1f + 0.20f * (0.4f + 0.6f * abs(sin(phase * 14f)))
                   }
 
-                  outerRingPaint.color = when (state) {
-                      AvatarState.IDLE -> Color.parseColor("#00F5D4")
-                      AvatarState.LISTENING -> Color.parseColor("#00BBF9")
-                      AvatarState.THINKING -> Color.parseColor("#F15BB5")
-                      AvatarState.SPEAKING -> Color.parseColor("#00F5D4")
+                  val rBase = baseRadius * beatMultiplier
+
+                  if (showAura) {
+                      val auraRadius = rBase * 1.35f
+                      val rCol = Color.red(sphereColor)
+                      val gCol = Color.green(sphereColor)
+                      val bCol = Color.blue(sphereColor)
+                      auraPaint.shader = RadialGradient(
+                          cx,
+                          cy,
+                          auraRadius,
+                          intArrayOf(
+                              Color.argb(95, rCol, gCol, bCol),
+                              Color.argb(35, rCol, gCol, bCol),
+                              Color.TRANSPARENT
+                          ),
+                          floatArrayOf(0f, 0.65f, 1f),
+                          Shader.TileMode.CLAMP
+                      )
+                      canvas.drawCircle(cx, cy, auraRadius, auraPaint)
                   }
 
-                  val rOuter = baseR * pulseScale
-                  canvas.drawCircle(cx, cy, rOuter, outerRingPaint)
+                  val rotY = phase * if (state == AvatarState.THINKING) 2.2f else 1.0f
+                  val rotX = 0.32f + 0.18f * sin(phase)
+                  val cosY = cos(rotY)
+                  val sinY = sin(rotY)
+                  val cosX = cos(rotX)
+                  val sinX = sin(rotX)
 
-                  val rInner = rOuter * 0.72f
-                  canvas.drawArc(
-                      cx - rInner,
-                      cy - rInner,
-                      cx + rInner,
-                      cy + rInner,
-                      Math.toDegrees(phase.toDouble()).toFloat(),
-                      240f,
-                      false,
-                      innerRingPaint
-                  )
+                  val rBaseColor = Color.red(sphereColor)
+                  val gBaseColor = Color.green(sphereColor)
+                  val bBaseColor = Color.blue(sphereColor)
 
-                  canvas.drawCircle(cx, cy, rInner * 0.45f, corePaint)
+                  for (i in 0 until particleCount) {
+                      val x0 = baseX[i]
+                      val y0 = baseY[i]
+                      val z0 = baseZ[i]
 
-                  val cubeVerts = arrayOf(
-                      floatArrayOf(-1f, -1f, -1f), floatArrayOf(1f, -1f, -1f),
-                      floatArrayOf(1f, 1f, -1f), floatArrayOf(-1f, 1f, -1f),
-                      floatArrayOf(-1f, -1f, 1f), floatArrayOf(1f, -1f, 1f),
-                      floatArrayOf(1f, 1f, 1f), floatArrayOf(-1f, 1f, 1f)
-                  )
-                  val projected = Array(8) { FloatArray(2) }
-                  val rotY = phase * 0.8f
-                  val rotX = phase * 0.45f
-                  val s = rInner * 0.42f
+                      val x1 = x0 * cosY + z0 * sinY
+                      val z1 = -x0 * sinY + z0 * cosY
+                      val y2 = y0 * cosX - z1 * sinX
+                      val z2 = y0 * sinX + z1 * cosX
 
-                  for (i in 0 until 8) {
-                      val x0 = cubeVerts[i][0]
-                      val y0 = cubeVerts[i][1]
-                      val z0 = cubeVerts[i][2]
+                      val jitter = when (state) {
+                          AvatarState.IDLE -> 1f
+                          AvatarState.LISTENING -> 1f + 0.08f * smoothLevel * sin(phase * 12f + seed[i] * 6.28f)
+                          AvatarState.THINKING -> 1f + 0.06f * cos(phase * 10f + seed[i] * 6.28f)
+                          AvatarState.SPEAKING -> 1f + 0.13f * smoothLevel * sin(phase * 18f + seed[i] * 6.28f)
+                      }
 
-                      val x1 = x0 * cos(rotY) + z0 * sin(rotY)
-                      val z1 = -x0 * sin(rotY) + z0 * cos(rotY)
-                      val y2 = y0 * cos(rotX) - z1 * sin(rotX)
-                      val z2 = y0 * sin(rotX) + z1 * cos(rotX)
+                      val r = rBase * jitter
+                      val depth = (z2 + 1f) * 0.5f
+                      val px = cx + x1 * r
+                      val py = cy + y2 * r
 
-                      val fov = 3.2f / (3.2f - z2)
-                      projected[i][0] = cx + x1 * s * fov
-                      projected[i][1] = cy + y2 * s * fov
+                      val dotSize = (2.1f + depth * 3.8f) * (if (state == AvatarState.SPEAKING) 1.15f else 1f)
+                      val alpha = (95 + depth * 160).toInt().coerceIn(75, 255)
+
+                      dotPaint.color = Color.argb(alpha, rBaseColor, gBaseColor, bBaseColor)
+                      canvas.drawCircle(px, py, dotSize, dotPaint)
                   }
-
-                  val edges = arrayOf(
-                      intArrayOf(0, 1), intArrayOf(1, 2), intArrayOf(2, 3), intArrayOf(3, 0),
-                      intArrayOf(4, 5), intArrayOf(5, 6), intArrayOf(6, 7), intArrayOf(7, 4),
-                      intArrayOf(0, 4), intArrayOf(1, 5), intArrayOf(2, 6), intArrayOf(3, 7)
-                  )
-                  val path = Path()
-                  for (e in edges) {
-                      path.moveTo(projected[e[0]][0], projected[e[0]][1])
-                      path.lineTo(projected[e[1]][0], projected[e[1]][1])
-                  }
-                  canvas.drawPath(path, wirePaint)
               }
           }
           EOF
@@ -808,9 +787,7 @@ jobs:
           import android.app.NotificationManager
           import android.app.Service
           import android.content.Intent
-          import android.graphics.Color
           import android.graphics.PixelFormat
-          import android.graphics.drawable.GradientDrawable
           import android.os.Build
           import android.os.Bundle
           import android.os.Handler
@@ -824,9 +801,6 @@ jobs:
           import android.view.MotionEvent
           import android.view.View
           import android.view.WindowManager
-          import android.widget.Button
-          import android.widget.LinearLayout
-          import android.widget.TextView
           import androidx.core.app.NotificationCompat
           import com.myra.assistant.accessibility.MyraAccessibilityService
           import com.myra.assistant.ai.MultiAiBrain
@@ -839,6 +813,7 @@ jobs:
           import kotlinx.coroutines.cancel
           import kotlinx.coroutines.launch
           import java.util.Locale
+          import kotlin.math.abs
 
           class FloatingMyraService : Service(), TextToSpeech.OnInitListener {
 
@@ -848,11 +823,8 @@ jobs:
               private lateinit var brain: MultiAiBrain
 
               private var windowManager: WindowManager? = null
-              private var overlayView: LinearLayout? = null
+              private var orbView: AvatarHologramView? = null
               private var overlayParams: WindowManager.LayoutParams? = null
-              private var hologramView: AvatarHologramView? = null
-              private var statusView: TextView? = null
-              private var replyView: TypewriterTextView? = null
               private var tts: TextToSpeech? = null
               private var speechRecognizer: SpeechRecognizer? = null
               private var isListening = false
@@ -864,11 +836,12 @@ jobs:
                   brain = MultiAiBrain()
                   startForegroundServiceNotification()
                   tts = TextToSpeech(this, this)
-                  setupOverlay()
+                  setupFloatingOrb()
                   startVoiceListening()
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  orbView?.setSphereColor(prefs.getSphereColorInt())
                   when (intent?.action) {
                       ACTION_LISTEN -> startVoiceListening()
                       ACTION_PROMPT -> {
@@ -887,22 +860,19 @@ jobs:
               }
 
               private fun speak(text: String) {
-                  val rate = prefs.getSpeechRate()
-                  tts?.setSpeechRate(rate)
-                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.8f)
+                  tts?.setSpeechRate(prefs.getSpeechRate())
+                  orbView?.setSphereColor(prefs.getSphereColorInt())
+                  orbView?.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.92f)
                   tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "myra_${System.currentTimeMillis()}")
                   mainHandler.postDelayed({
                       if (!isListening) {
-                          hologramView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
+                          orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.15f)
                       }
-                  }, (text.length * 45L).coerceIn(1200L, 6000L))
+                  }, (text.length * 50L).coerceIn(1400L, 6500L))
               }
 
               fun startVoiceListening() {
-                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-                      statusView?.text = "Speech recognizer unavailable"
-                      return
-                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) return
                   mainHandler.post {
                       runCatching {
                           speechRecognizer?.destroy()
@@ -910,17 +880,16 @@ jobs:
                           recognizer.setRecognitionListener(object : RecognitionListener {
                               override fun onReadyForSpeech(params: Bundle?) {
                                   isListening = true
-                                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.5f)
-                                  statusView?.text = "Listening... (Wake: '${prefs.getWakeWord()}')"
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.35f)
                               }
 
                               override fun onBeginningOfSpeech() {
-                                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.85f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.8f)
                               }
 
                               override fun onRmsChanged(rmsdB: Float) {
-                                  val norm = ((rmsdB + 2f) / 12f).coerceIn(0.15f, 1.0f)
-                                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, norm)
+                                  val norm = ((rmsdB + 2f) / 10f).coerceIn(0.18f, 1.0f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, norm)
                               }
 
                               override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -931,7 +900,7 @@ jobs:
 
                               override fun onError(error: Int) {
                                   isListening = false
-                                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.15f)
                                   mainHandler.postDelayed({ startVoiceListening() }, 1200L)
                               }
 
@@ -942,7 +911,7 @@ jobs:
                                   if (spoken.isNotBlank()) {
                                       processSpokenInput(spoken)
                                   }
-                                  mainHandler.postDelayed({ startVoiceListening() }, 800L)
+                                  mainHandler.postDelayed({ startVoiceListening() }, 900L)
                               }
 
                               override fun onPartialResults(partialResults: Bundle?) = Unit
@@ -977,8 +946,6 @@ jobs:
                           handleUserCommand(cmd)
                       } else {
                           awaitCommandAfterWake = true
-                          statusView?.text = "Myra active — say your command"
-                          replyView?.animateText("Yes, I am listening.")
                           speak("Yes, I am listening.")
                       }
                   } else {
@@ -1008,9 +975,7 @@ jobs:
                   val model = prefs.getModel()
                   val apiKey = prefs.getApiKey(provider)
 
-                  hologramView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.6f)
-                  statusView?.text = "Querying ${provider.displayName} ($model)..."
-                  replyView?.animateText("Processing: \"$command\"")
+                  orbView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.65f)
 
                   serviceScope.launch {
                       val aiResult = brain.ask(provider, model, apiKey, command)
@@ -1032,81 +997,21 @@ jobs:
                               )
                       }
 
-                      statusView?.text = "${provider.displayName} • $actionResult"
-                      replyView?.animateText(finalReply, 18L)
                       speak(finalReply)
                   }
               }
 
-              private fun setupOverlay() {
+              private fun setupFloatingOrb() {
                   val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
                   windowManager = wm
 
-                  val panelBg = GradientDrawable().apply {
-                      setColor(Color.parseColor("#E6070D1C"))
-                      cornerRadius = 36f
-                      setStroke(3, Color.parseColor("#00F5D4"))
+                  val orb = AvatarHologramView(this).apply {
+                      setSphereColor(prefs.getSphereColorInt())
+                      setShowAura(false)
                   }
+                  orbView = orb
 
-                  val root = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      background = panelBg
-                      setPadding(24, 20, 24, 20)
-                  }
-
-                  val holo = AvatarHologramView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(240, 220).apply {
-                          gravity = Gravity.CENTER_HORIZONTAL
-                      }
-                  }
-                  hologramView = holo
-
-                  val st = TextView(this).apply {
-                      text = "MYRA • ${prefs.getProvider().displayName}"
-                      setTextColor(Color.parseColor("#00F5D4"))
-                      textSize = 12f
-                      gravity = Gravity.CENTER
-                      setPadding(0, 6, 0, 6)
-                  }
-                  statusView = st
-
-                  val rv = TypewriterTextView(this).apply {
-                      text = "Say '${prefs.getWakeWord()}' or tap Mic"
-                      setTextColor(Color.WHITE)
-                      textSize = 13f
-                      maxLines = 5
-                      setPadding(4, 4, 4, 10)
-                  }
-                  replyView = rv
-
-                  val micBtn = Button(this).apply {
-                      text = "MIC"
-                      textSize = 12f
-                      setTextColor(Color.parseColor("#050811"))
-                      setBackgroundColor(Color.parseColor("#00F5D4"))
-                      setOnClickListener { startVoiceListening() }
-                  }
-
-                  val closeBtn = Button(this).apply {
-                      text = "HIDE"
-                      textSize = 12f
-                      setTextColor(Color.WHITE)
-                      setBackgroundColor(Color.parseColor("#3A1C71"))
-                      setOnClickListener { stopSelf() }
-                  }
-
-                  val btnRow = LinearLayout(this).apply {
-                      orientation = LinearLayout.HORIZONTAL
-                      gravity = Gravity.CENTER
-                      addView(micBtn, LinearLayout.LayoutParams(0, 96, 1f).apply { marginEnd = 8 })
-                      addView(closeBtn, LinearLayout.LayoutParams(0, 96, 1f).apply { marginStart = 8 })
-                  }
-
-                  root.addView(holo)
-                  root.addView(st)
-                  root.addView(rv)
-                  root.addView(btnRow)
-
+                  val sizePx = (96 * resources.displayMetrics.density).toInt()
                   val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                   } else {
@@ -1115,15 +1020,15 @@ jobs:
                   }
 
                   val params = WindowManager.LayoutParams(
-                      460,
-                      WindowManager.LayoutParams.WRAP_CONTENT,
+                      sizePx,
+                      sizePx,
                       typeFlag,
-                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = 32
-                      y = 140
+                      x = (resources.displayMetrics.widthPixels - sizePx) / 2
+                      y = (resources.displayMetrics.heightPixels * 0.68f).toInt()
                   }
                   overlayParams = params
 
@@ -1132,7 +1037,7 @@ jobs:
                   var startX = 0f
                   var startY = 0f
 
-                  root.setOnTouchListener { _: View, event: MotionEvent ->
+                  orb.setOnTouchListener { _: View, event: MotionEvent ->
                       val p = overlayParams ?: return@setOnTouchListener false
                       when (event.action) {
                           MotionEvent.ACTION_DOWN -> {
@@ -1145,17 +1050,22 @@ jobs:
                           MotionEvent.ACTION_MOVE -> {
                               p.x = lastX + (event.rawX - startX).toInt()
                               p.y = lastY + (event.rawY - startY).toInt()
-                              runCatching { wm.updateViewLayout(root, p) }
+                              runCatching { wm.updateViewLayout(orb, p) }
+                              true
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              val dx = abs(event.rawX - startX)
+                              val dy = abs(event.rawY - startY)
+                              if (dx < 14f && dy < 14f) {
+                                  startVoiceListening()
+                              }
                               true
                           }
                           else -> false
                       }
                   }
 
-                  runCatching {
-                      wm.addView(root, params)
-                      overlayView = root
-                  }
+                  runCatching { wm.addView(orb, params) }
               }
 
               private fun startForegroundServiceNotification() {
@@ -1170,8 +1080,8 @@ jobs:
                   }
 
                   val notification: Notification = NotificationCompat.Builder(this, channelId)
-                      .setContentTitle("Myra Futuristic Assistant")
-                      .setContentText("Voice & Overlay active")
+                      .setContentTitle("Myra Floating Orb")
+                      .setContentText("Tap or say '${prefs.getWakeWord()}' to speak")
                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                       .build()
 
@@ -1184,8 +1094,8 @@ jobs:
                   tts?.stop()
                   tts?.shutdown()
                   tts = null
-                  overlayView?.let { v -> runCatching { windowManager?.removeView(v) } }
-                  overlayView = null
+                  orbView?.let { v -> runCatching { windowManager?.removeView(v) } }
+                  orbView = null
                   serviceScope.cancel()
                   super.onDestroy()
               }
@@ -1264,6 +1174,7 @@ jobs:
           package com.myra.assistant.ui
 
           import android.graphics.Color
+          import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
           import android.widget.ArrayAdapter
           import android.widget.Button
@@ -1276,6 +1187,7 @@ jobs:
           import androidx.appcompat.app.AppCompatActivity
           import com.myra.assistant.data.AiProvider
           import com.myra.assistant.data.MyraPrefs
+          import com.myra.assistant.overlay.AvatarHologramView
 
           class SettingsActivity : AppCompatActivity() {
 
@@ -1284,7 +1196,7 @@ jobs:
                   val prefs = MyraPrefs(this)
 
                   val scroll = ScrollView(this).apply {
-                      setBackgroundColor(Color.parseColor("#050811"))
+                      setBackgroundColor(Color.parseColor("#FFF8FA"))
                   }
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
@@ -1292,12 +1204,64 @@ jobs:
                   }
 
                   val title = TextView(this).apply {
-                      text = "MYRA AI & VOICE SETTINGS"
-                      setTextColor(Color.parseColor("#00F5D4"))
-                      textSize = 20f
-                      setPadding(0, 0, 0, 24)
+                      text = "MYRA SETTINGS"
+                      setTextColor(Color.parseColor("#111827"))
+                      textSize = 22f
+                      setPadding(0, 0, 0, 16)
                   }
                   root.addView(title)
+
+                  val previewSphere = AvatarHologramView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(300, 260).apply {
+                          gravity = android.view.Gravity.CENTER_HORIZONTAL
+                      }
+                      setSphereColor(prefs.getSphereColorInt())
+                      setShowAura(true)
+                      setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.7f)
+                  }
+                  root.addView(previewSphere)
+
+                  val hexInput = EditText(this).apply {
+                      setText(prefs.getSphereColorHex())
+                      hint = "Sphere color hex (e.g. #00FF66)"
+                      setTextColor(Color.parseColor("#111827"))
+                      setHintTextColor(Color.GRAY)
+                      setPadding(20, 18, 20, 18)
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          cornerRadius = 20f
+                          setStroke(2, Color.parseColor("#FBCFE8"))
+                      }
+                  }
+
+                  fun addColorPreset(label: String, hex: String) {
+                      root.addView(Button(this).apply {
+                          text = "$label ($hex)"
+                          setBackgroundColor(Color.parseColor(hex))
+                          setTextColor(Color.BLACK)
+                          setOnClickListener {
+                              hexInput.setText(hex)
+                              runCatching {
+                                  previewSphere.setSphereColor(Color.parseColor(hex))
+                              }
+                          }
+                      }, LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { topMargin = 10 })
+                  }
+
+                  root.addView(TextView(this).apply {
+                      text = "Particle Sphere Color"
+                      setTextColor(Color.parseColor("#111827"))
+                      textSize = 14f
+                      setPadding(0, 12, 0, 6)
+                  })
+                  root.addView(hexInput)
+                  addColorPreset("Neon Green", "#00FF66")
+                  addColorPreset("Crimson Rose", "#E11D48")
+                  addColorPreset("Cyber Cyan", "#00E5FF")
+                  addColorPreset("Violet Pulse", "#9D4EDD")
 
                   val providers = AiProvider.entries
                   val spinner = Spinner(this).apply {
@@ -1310,14 +1274,15 @@ jobs:
                   }
                   root.addView(TextView(this).apply {
                       text = "AI Provider"
-                      setTextColor(Color.WHITE)
+                      setTextColor(Color.parseColor("#111827"))
+                      setPadding(0, 18, 0, 4)
                   })
                   root.addView(spinner)
 
                   val modelInput = EditText(this).apply {
                       setText(prefs.getModel())
                       hint = "Model name"
-                      setTextColor(Color.WHITE)
+                      setTextColor(Color.parseColor("#111827"))
                       setHintTextColor(Color.GRAY)
                   }
                   root.addView(modelInput)
@@ -1325,7 +1290,7 @@ jobs:
                   val keyInput = EditText(this).apply {
                       setText(prefs.getApiKey(prefs.getProvider()))
                       hint = "Paste API Key"
-                      setTextColor(Color.WHITE)
+                      setTextColor(Color.parseColor("#111827"))
                       setHintTextColor(Color.GRAY)
                   }
                   root.addView(keyInput)
@@ -1333,26 +1298,30 @@ jobs:
                   val wakeInput = EditText(this).apply {
                       setText(prefs.getWakeWord())
                       hint = "Wake word (e.g. myra)"
-                      setTextColor(Color.WHITE)
+                      setTextColor(Color.parseColor("#111827"))
                       setHintTextColor(Color.GRAY)
                   }
                   root.addView(wakeInput)
 
                   val saveBtn = Button(this).apply {
-                      text = "SAVE CONFIGURATION"
-                      setBackgroundColor(Color.parseColor("#00F5D4"))
-                      setTextColor(Color.parseColor("#050811"))
+                      text = "SAVE SETTINGS"
+                      setBackgroundColor(Color.parseColor("#E11D48"))
+                      setTextColor(Color.WHITE)
                       setOnClickListener {
                           val chosen = providers[spinner.selectedItemPosition]
+                          prefs.setSphereColorHex(hexInput.text.toString())
                           prefs.setProvider(chosen)
                           prefs.setModel(chosen, modelInput.text.toString().ifBlank { chosen.defaultModel })
                           prefs.setApiKey(chosen, keyInput.text.toString())
                           prefs.setWakeWord(wakeInput.text.toString())
-                          Toast.makeText(this@SettingsActivity, "Saved ${chosen.displayName}", Toast.LENGTH_SHORT).show()
+                          Toast.makeText(this@SettingsActivity, "Myra settings saved", Toast.LENGTH_SHORT).show()
                           finish()
                       }
                   }
-                  root.addView(saveBtn)
+                  root.addView(saveBtn, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT,
+                      LinearLayout.LayoutParams.WRAP_CONTENT
+                  ).apply { topMargin = 20 })
 
                   scroll.addView(root)
                   setContentView(scroll)
@@ -1386,7 +1355,7 @@ jobs:
                   val sdf = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
                   val scroll = ScrollView(this).apply {
-                      setBackgroundColor(Color.parseColor("#050811"))
+                      setBackgroundColor(Color.parseColor("#FFF8FA"))
                   }
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
@@ -1394,18 +1363,18 @@ jobs:
                   }
 
                   val header = TextView(this).apply {
-                      text = "MYRA MEMORY LOG"
-                      setTextColor(Color.parseColor("#00F5D4"))
+                      text = "MYRA CHAT HISTORY"
+                      setTextColor(Color.parseColor("#111827"))
                       textSize = 20f
                   }
                   val listView = TextView(this).apply {
-                      setTextColor(Color.WHITE)
+                      setTextColor(Color.parseColor("#1F2937"))
                       textSize = 13f
                       setPadding(0, 16, 0, 24)
                   }
                   val clearBtn = Button(this).apply {
                       text = "CLEAR HISTORY"
-                      setBackgroundColor(Color.parseColor("#7B2CBF"))
+                      setBackgroundColor(Color.parseColor("#E11D48"))
                       setTextColor(Color.WHITE)
                   }
 
@@ -1452,6 +1421,8 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
           import android.widget.Button
           import android.widget.EditText
           import android.widget.LinearLayout
@@ -1461,6 +1432,7 @@ jobs:
           import androidx.appcompat.app.AppCompatActivity
           import androidx.core.content.ContextCompat
           import androidx.lifecycle.lifecycleScope
+          import com.myra.assistant.accessibility.MyraAccessibilityService
           import com.myra.assistant.ai.MultiAiBrain
           import com.myra.assistant.data.ChatHistoryEntity
           import com.myra.assistant.data.MyraDatabase
@@ -1477,6 +1449,8 @@ jobs:
 
               private lateinit var prefs: MyraPrefs
               private lateinit var brain: MultiAiBrain
+              private lateinit var heroOrb: AvatarHologramView
+              private lateinit var replyText: TypewriterTextView
 
               private val permLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestMultiplePermissions()
@@ -1486,180 +1460,298 @@ jobs:
                   super.onCreate(savedInstanceState)
                   prefs = MyraPrefs(this)
                   brain = MultiAiBrain()
-
                   requestRuntimePermissions()
+                  buildScreen()
+              }
 
-                  val scroll = ScrollView(this).apply {
-                      setBackgroundColor(Color.parseColor("#050811"))
+              override fun onResume() {
+                  super.onResume()
+                  if (::heroOrb.isInitialized) {
+                      heroOrb.setSphereColor(prefs.getSphereColorInt())
                   }
-                  val root = LinearLayout(this).apply {
+              }
+
+              private fun buildScreen() {
+                  val pageBg = GradientDrawable(
+                      GradientDrawable.Orientation.TOP_BOTTOM,
+                      intArrayOf(
+                          Color.parseColor("#FFE4EC"),
+                          Color.parseColor("#FFF8FA"),
+                          Color.parseColor("#FFFFFF")
+                      )
+                  )
+
+                  val outer = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      setPadding(32, 48, 32, 48)
+                      background = pageBg
                   }
 
-                  val title = TextView(this).apply {
-                      text = "MYRA // QUANTUM VOICE CORE"
-                      setTextColor(Color.parseColor("#00F5D4"))
-                      textSize = 21f
-                      setPadding(0, 0, 0, 8)
+                  val topBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(28, 36, 28, 12)
                   }
 
-                  val sub = TextView(this).apply {
-                      text = "Engine: ${prefs.getProvider().displayName} (${prefs.getModel()}) • Wake: '${prefs.getWakeWord()}'"
-                      setTextColor(Color.parseColor("#9AA5B1"))
-                      textSize = 12f
-                      setPadding(0, 0, 0, 20)
+                  val brandTitle = TextView(this).apply {
+                      text = "MYRA"
+                      setTextColor(Color.parseColor("#111827"))
+                      textSize = 20f
                   }
 
-                  val holoCard = LinearLayout(this).apply {
-                      orientation = LinearLayout.VERTICAL
-                      gravity = android.view.Gravity.CENTER
-                      setPadding(20, 20, 20, 20)
-                      background = GradientDrawable().apply {
-                          setColor(Color.parseColor("#0D1528"))
-                          cornerRadius = 32f
-                          setStroke(3, Color.parseColor("#00F5D4"))
-                      }
-                  }
-
-                  val holo = AvatarHologramView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(300, 260)
-                  }
-                  holoCard.addView(holo)
-
-                  val replyBox = TypewriterTextView(this).apply {
-                      text = "System online. Configure API key in Settings, launch Floating Myra, or send a command below."
-                      setTextColor(Color.WHITE)
+                  val bellBtn = Button(this).apply {
+                      text = "🔔"
                       textSize = 14f
-                      setPadding(8, 16, 8, 16)
-                  }
-
-                  val cmdInput = EditText(this).apply {
-                      hint = "Type command or prompt for Myra..."
-                      setTextColor(Color.WHITE)
-                      setHintTextColor(Color.GRAY)
-                      setPadding(20, 20, 20, 20)
-                      background = GradientDrawable().apply {
-                          setColor(Color.parseColor("#0D1528"))
-                          cornerRadius = 20f
-                          setStroke(2, Color.parseColor("#7B2CBF"))
-                      }
-                  }
-
-                  val sendBtn = Button(this).apply {
-                      text = "SEND TO MYRA"
-                      setBackgroundColor(Color.parseColor("#00F5D4"))
-                      setTextColor(Color.parseColor("#050811"))
+                      setBackgroundColor(Color.WHITE)
                       setOnClickListener {
-                          val prompt = cmdInput.text.toString().trim()
-                          if (prompt.isNotBlank()) {
-                              val p = prefs.getProvider()
-                              val m = prefs.getModel()
-                              val k = prefs.getApiKey(p)
-                              holo.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.7f)
-                              replyBox.animateText("Contacting ${p.displayName}...")
-                              lifecycleScope.launch {
-                                  val res = brain.ask(p, m, k, prompt)
-                                  val out = res.getOrElse { it.message ?: "Error" }
-                                  runCatching {
-                                      MyraDatabase.getInstance(this@MainActivity)
-                                          .chatHistoryDao()
-                                          .insert(
-                                              ChatHistoryEntity(
-                                                  timestamp = System.currentTimeMillis(),
-                                                  provider = p.displayName,
-                                                  userPrompt = prompt,
-                                                  assistantReply = out,
-                                                  actionPerformed = "Direct Prompt"
-                                              )
-                                          )
-                                  }
-                                  holo.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.8f)
-                                  replyBox.animateText(out, 16L)
-                              }
-                          }
+                          MyraAccessibilityService.performDeviceAction(this@MainActivity, "notifications")
                       }
                   }
 
-                  val startOverlayBtn = Button(this).apply {
-                      text = "LAUNCH FLOATING MYRA"
-                      setBackgroundColor(Color.parseColor("#00BBF9"))
-                      setTextColor(Color.parseColor("#050811"))
-                      setOnClickListener {
-                          if (!Settings.canDrawOverlays(this@MainActivity)) {
-                              val intent = Intent(
-                                  Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                  Uri.parse("package:$packageName")
-                              )
-                              startActivity(intent)
-                          } else {
-                              val svcIntent = Intent(this@MainActivity, FloatingMyraService::class.java)
-                              if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                  startForegroundService(svcIntent)
-                              } else {
-                                  startService(svcIntent)
-                              }
-                          }
-                      }
-                  }
-
-                  val stopOverlayBtn = Button(this).apply {
-                      text = "STOP FLOATING MYRA"
-                      setBackgroundColor(Color.parseColor("#1B263B"))
-                      setTextColor(Color.WHITE)
-                      setOnClickListener {
-                          stopService(Intent(this@MainActivity, FloatingMyraService::class.java))
-                      }
-                  }
-
-                  val settingsBtn = Button(this).apply {
-                      text = "AI & VOICE SETTINGS"
-                      setBackgroundColor(Color.parseColor("#7B2CBF"))
-                      setTextColor(Color.WHITE)
+                  val gearBtn = Button(this).apply {
+                      text = "⚙️"
+                      textSize = 14f
+                      setBackgroundColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
                       }
                   }
 
-                  val historyBtn = Button(this).apply {
-                      text = "CHAT HISTORY"
-                      setBackgroundColor(Color.parseColor("#240046"))
-                      setTextColor(Color.WHITE)
-                      setOnClickListener {
-                          startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
+                  topBar.addView(brandTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                  topBar.addView(bellBtn, LinearLayout.LayoutParams(104, 96).apply { marginEnd = 10 })
+                  topBar.addView(gearBtn, LinearLayout.LayoutParams(104, 96))
+
+                  val scroll = ScrollView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          0,
+                          1f
+                      )
+                  }
+
+                  val body = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      setPadding(28, 12, 28, 28)
+                  }
+
+                  heroOrb = AvatarHologramView(this).apply {
+                      layoutParams = LinearLayout.LayoutParams(340, 320)
+                      setSphereColor(prefs.getSphereColorInt())
+                      setShowAura(true)
+                      setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
+                  }
+
+                  val helloTitle = TextView(this).apply {
+                      text = "Hello!"
+                      setTextColor(Color.parseColor("#111827"))
+                      textSize = 28f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 8, 0, 4)
+                  }
+
+                  replyText = TypewriterTextView(this).apply {
+                      text = "How can I help you today?"
+                      setTextColor(Color.parseColor("#4B5563"))
+                      textSize = 15f
+                      gravity = Gravity.CENTER
+                      setPadding(12, 0, 12, 16)
+                  }
+
+                  val inputRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(18, 10, 14, 10)
+                      background = GradientDrawable().apply {
+                          setColor(Color.WHITE)
+                          cornerRadius = 48f
+                          setStroke(2, Color.parseColor("#F3D5DE"))
                       }
                   }
 
-                  val wizardBtn = Button(this).apply {
-                      text = "SETUP WIZARD"
-                      setBackgroundColor(Color.parseColor("#111827"))
-                      setTextColor(Color.parseColor("#00F5D4"))
+                  val msgInput = EditText(this).apply {
+                      hint = "Type a message..."
+                      setTextColor(Color.parseColor("#111827"))
+                      setHintTextColor(Color.parseColor("#6B7280"))
+                      setBackgroundColor(Color.TRANSPARENT)
+                      textSize = 14f
+                  }
+
+                  val sendCircle = Button(this).apply {
+                      text = "➤"
+                      textSize = 15f
+                      setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#E11D48"))
+                      }
+                      setOnClickListener {
+                          val prompt = msgInput.text.toString().trim()
+                          if (prompt.isNotBlank()) {
+                              sendPromptToMyra(prompt)
+                              msgInput.text.clear()
+                          }
+                      }
+                  }
+
+                  inputRow.addView(msgInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                  inputRow.addView(sendCircle, LinearLayout.LayoutParams(104, 104))
+
+                  val moreLabel = TextView(this).apply {
+                      text = "More"
+                      setTextColor(Color.parseColor("#111827"))
+                      textSize = 15f
+                      setPadding(4, 22, 0, 10)
+                  }
+
+                  val quickRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                  }
+
+                  val floatOrbCard = Button(this).apply {
+                      text = "◉  Floating Orb"
+                      setTextColor(Color.parseColor("#111827"))
+                      setBackgroundColor(Color.WHITE)
+                      setOnClickListener { launchFloatingOrb() }
+                  }
+
+                  val setupCard = Button(this).apply {
+                      text = "⚡  Setup Wizard"
+                      setTextColor(Color.parseColor("#111827"))
+                      setBackgroundColor(Color.WHITE)
                       setOnClickListener {
                           startActivity(Intent(this@MainActivity, SetupWizardActivity::class.java))
                       }
                   }
 
-                  fun addSpaced(v: android.view.View) {
-                      root.addView(v, LinearLayout.LayoutParams(
-                          LinearLayout.LayoutParams.MATCH_PARENT,
-                          LinearLayout.LayoutParams.WRAP_CONTENT
-                      ).apply { topMargin = 16 })
+                  quickRow.addView(floatOrbCard, LinearLayout.LayoutParams(0, 118, 1f).apply { marginEnd = 10 })
+                  quickRow.addView(setupCard, LinearLayout.LayoutParams(0, 118, 1f).apply { marginStart = 10 })
+
+                  val centerMic = Button(this).apply {
+                      text = "🎙"
+                      textSize = 22f
+                      setTextColor(Color.WHITE)
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#881337"))
+                      }
+                      setOnClickListener {
+                          launchFloatingOrb()
+                          val listenIntent = Intent(this@MainActivity, FloatingMyraService::class.java).apply {
+                              action = FloatingMyraService.ACTION_LISTEN
+                          }
+                          startService(listenIntent)
+                      }
                   }
 
-                  root.addView(title)
-                  root.addView(sub)
-                  root.addView(holoCard)
-                  root.addView(replyBox)
-                  root.addView(cmdInput)
-                  addSpaced(sendBtn)
-                  addSpaced(startOverlayBtn)
-                  addSpaced(stopOverlayBtn)
-                  addSpaced(settingsBtn)
-                  addSpaced(historyBtn)
-                  addSpaced(wizardBtn)
+                  val bottomBar = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.WHITE)
+                      setPadding(8, 12, 8, 16)
+                  }
 
-                  scroll.addView(root)
-                  setContentView(scroll)
+                  fun makeTab(label: String, onClick: () -> Unit): Button {
+                      return Button(this).apply {
+                          text = label
+                          textSize = 12f
+                          setTextColor(Color.parseColor("#374151"))
+                          setBackgroundColor(Color.TRANSPARENT)
+                          setOnClickListener { onClick() }
+                      }
+                  }
+
+                  bottomBar.addView(makeTab("🏠 Home") {
+                      heroOrb.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
+                      replyText.animateText("How can I help you today?")
+                  }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  bottomBar.addView(makeTab("💬 Chat") {
+                      startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
+                  }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  bottomBar.addView(makeTab("⚡ Orb") {
+                      launchFloatingOrb()
+                  }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  bottomBar.addView(makeTab("⚙️ Settings") {
+                      startActivity(Intent(this@MainActivity, SettingsActivity::class.java))
+                  }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  fun addViewFull(v: View, topMargin: Int = 12) {
+                      body.addView(v, LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT
+                      ).apply { this.topMargin = topMargin })
+                  }
+
+                  body.addView(heroOrb)
+                  body.addView(helloTitle)
+                  body.addView(replyText)
+                  addViewFull(inputRow, 8)
+
+                  val moreContainer = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      addView(moreLabel)
+                      addView(quickRow)
+                  }
+                  addViewFull(moreContainer, 8)
+                  body.addView(centerMic, LinearLayout.LayoutParams(152, 152).apply { topMargin = 20 })
+
+                  scroll.addView(body)
+                  outer.addView(topBar)
+                  outer.addView(scroll)
+                  outer.addView(bottomBar)
+                  setContentView(outer)
+              }
+
+              private fun sendPromptToMyra(prompt: String) {
+                  val p = prefs.getProvider()
+                  val m = prefs.getModel()
+                  val k = prefs.getApiKey(p)
+                  heroOrb.setSphereColor(prefs.getSphereColorInt())
+                  heroOrb.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.7f)
+                  replyText.animateText("Thinking...")
+
+                  lifecycleScope.launch {
+                      val res = brain.ask(p, m, k, prompt)
+                      val out = res.getOrElse { it.message ?: "Error" }
+                      runCatching {
+                          MyraDatabase.getInstance(this@MainActivity)
+                              .chatHistoryDao()
+                              .insert(
+                                  ChatHistoryEntity(
+                                      timestamp = System.currentTimeMillis(),
+                                      provider = p.displayName,
+                                      userPrompt = prompt,
+                                      assistantReply = out,
+                                      actionPerformed = "App Prompt"
+                                  )
+                              )
+                      }
+                      heroOrb.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.9f)
+                      replyText.animateText(out, 16L)
+                  }
+              }
+
+              private fun launchFloatingOrb() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      startActivity(
+                          Intent(
+                              Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                              Uri.parse("package:$packageName")
+                          )
+                      )
+                      return
+                  }
+                  val svcIntent = Intent(this, FloatingMyraService::class.java).apply {
+                      putExtra("sphere_color", prefs.getSphereColorHex())
+                  }
+                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      startForegroundService(svcIntent)
+                  } else {
+                      startService(svcIntent)
+                  }
               }
 
               private fun requestRuntimePermissions() {
