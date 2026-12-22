@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate full Myra assistant app, gestures, TTS voice picker, and actions
+      - name: Generate full Myra app with real camera hand tracking and dwelling/tapping mouse pointer
         run: |
           rm -rf app/src/main/res/mipmap-*
           rm -f app/src/main/java/com/myra/assistant/data/ChatStore.kt
@@ -290,6 +290,11 @@ jobs:
                       android:foregroundServiceType="microphone" />
 
                   <service
+                      android:name=".gesture.PointerOverlayService"
+                      android:enabled="true"
+                      android:exported="false" />
+
+                  <service
                       android:name=".accessibility.MyraAccessibilityService"
                       android:exported="false"
                       android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
@@ -413,14 +418,6 @@ jobs:
 
               fun setApiKey(provider: AiProvider, key: String) {
                   prefs.edit().putString("key_${provider.name}", key.trim()).apply()
-              }
-
-              fun getWakeWord(): String {
-                  return prefs.getString("wake_word", "myra")?.trim()?.lowercase() ?: "myra"
-              }
-
-              fun setWakeWord(word: String) {
-                  prefs.edit().putString("wake_word", word.trim().lowercase().ifBlank { "myra" }).apply()
               }
 
               fun getSpeechRate(): Float {
@@ -637,6 +634,17 @@ jobs:
               override fun onDestroy() {
                   if (instance == this) instance = null
                   super.onDestroy()
+              }
+
+              fun tapAt(x: Float, y: Float): Boolean {
+                  if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+                  val path = Path().apply {
+                      moveTo(x, y)
+                  }
+                  val gesture = GestureDescription.Builder()
+                      .addStroke(GestureDescription.StrokeDescription(path, 0L, 90L))
+                      .build()
+                  return dispatchGesture(gesture, null, null)
               }
 
               fun swipeScreen(direction: String): Boolean {
@@ -1177,7 +1185,7 @@ jobs:
               private var sphereColor: Int = Color.parseColor("#00FF66")
               private var showAura: Boolean = false
 
-              private val particleCount = 520
+              private val particleCount = 620
               private val baseX = FloatArray(particleCount)
               private val baseY = FloatArray(particleCount)
               private val baseZ = FloatArray(particleCount)
@@ -1244,7 +1252,7 @@ jobs:
                   super.onDraw(canvas)
                   val cx = width / 2f
                   val cy = height / 2f
-                  val baseRadius = (minOf(width, height) * 0.39f).coerceAtLeast(30f)
+                  val baseRadius = (minOf(width, height) * 0.44f).coerceAtLeast(36f)
 
                   val beatMultiplier = when (state) {
                       AvatarState.IDLE -> 1f + 0.04f * sin(phase * 2f)
@@ -1256,7 +1264,7 @@ jobs:
                   val rBase = baseRadius * beatMultiplier
 
                   if (showAura) {
-                      val auraRadius = rBase * 1.35f
+                      val auraRadius = rBase * 1.32f
                       val rCol = Color.red(sphereColor)
                       val gCol = Color.green(sphereColor)
                       val bCol = Color.blue(sphereColor)
@@ -1265,8 +1273,8 @@ jobs:
                           cy,
                           auraRadius,
                           intArrayOf(
-                              Color.argb(95, rCol, gCol, bCol),
-                              Color.argb(35, rCol, gCol, bCol),
+                              Color.argb(105, rCol, gCol, bCol),
+                              Color.argb(40, rCol, gCol, bCol),
                               Color.TRANSPARENT
                           ),
                           floatArrayOf(0f, 0.65f, 1f),
@@ -1308,8 +1316,8 @@ jobs:
                       val px = cx + x1 * r
                       val py = cy + y2 * r
 
-                      val dotSize = (2.3f + depth * 4.0f) * (if (state == AvatarState.SPEAKING) 1.15f else 1f)
-                      val alpha = (115 + depth * 140).toInt().coerceIn(95, 255)
+                      val dotSize = (2.6f + depth * 4.4f) * (if (state == AvatarState.SPEAKING) 1.15f else 1f)
+                      val alpha = (125 + depth * 130).toInt().coerceIn(105, 255)
 
                       dotPaint.color = Color.argb(alpha, rBaseColor, gBaseColor, bBaseColor)
                       canvas.drawCircle(px, py, dotSize, dotPaint)
@@ -1389,6 +1397,245 @@ jobs:
           }
           EOF
 
+          cat << 'EOF' > app/src/main/java/com/myra/assistant/gesture/PointerOverlayService.kt
+          package com.myra.assistant.gesture
+
+          import android.app.Service
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import com.myra.assistant.accessibility.MyraAccessibilityService
+          import com.myra.assistant.overlay.FloatingMyraService
+          import kotlin.math.hypot
+
+          class PointerOverlayService : Service() {
+
+              private val mainHandler = Handler(Looper.getMainLooper())
+              private var windowManager: WindowManager? = null
+              private var cursorView: PointerCursorView? = null
+              private var cursorParams: WindowManager.LayoutParams? = null
+
+              private var currentX: Float = 500f
+              private var currentY: Float = 700f
+              private var anchorX: Float = 500f
+              private var anchorY: Float = 700f
+              private var dwellStartMs: Long = 0L
+              private var lastClickMs: Long = 0L
+
+              private val dwellChecker = object : Runnable {
+                  override fun run() {
+                      val now = System.currentTimeMillis()
+                      val moved = hypot(currentX - anchorX, currentY - anchorY)
+                      if (moved < 28f) {
+                          val elapsed = now - dwellStartMs
+                          val progress = (elapsed / 950f).coerceIn(0f, 1f)
+                          cursorView?.setDwellProgress(progress)
+                          if (elapsed >= 950L && now - lastClickMs > 1200L) {
+                              lastClickMs = now
+                              dwellStartMs = now
+                              cursorView?.setDwellProgress(0f)
+                              triggerClickAt(currentX, currentY)
+                          }
+                      } else {
+                          anchorX = currentX
+                          anchorY = currentY
+                          dwellStartMs = now
+                          cursorView?.setDwellProgress(0f)
+                      }
+                      mainHandler.postDelayed(this, 60L)
+                  }
+              }
+
+              override fun onCreate() {
+                  super.onCreate()
+                  if (!Settings.canDrawOverlays(this)) {
+                      stopSelf()
+                      return
+                  }
+                  setupPointerView()
+                  mainHandler.post(dwellChecker)
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (cursorView == null && Settings.canDrawOverlays(this)) {
+                      setupPointerView()
+                  }
+                  when (intent?.action) {
+                      ACTION_MOVE_NORM -> {
+                          val nx = intent.getFloatExtra(EXTRA_NX, 0.5f).coerceIn(0f, 1f)
+                          val ny = intent.getFloatExtra(EXTRA_NY, 0.5f).coerceIn(0f, 1f)
+                          moveNormalized(nx, ny)
+                      }
+                      ACTION_CLICK_CURRENT -> {
+                          triggerClickAt(currentX, currentY)
+                      }
+                  }
+                  return START_STICKY
+              }
+
+              private fun moveNormalized(nx: Float, ny: Float) {
+                  val dm = resources.displayMetrics
+                  val targetX = (nx * dm.widthPixels).coerceIn(24f, (dm.widthPixels - 24).toFloat())
+                  val targetY = (ny * dm.heightPixels).coerceIn(24f, (dm.heightPixels - 24).toFloat())
+                  currentX = currentX + (targetX - currentX) * 0.55f
+                  currentY = currentY + (targetY - currentY) * 0.55f
+
+                  val p = cursorParams ?: return
+                  p.x = (currentX - p.width / 2f).toInt()
+                  p.y = (currentY - p.height / 2f).toInt()
+                  runCatching { windowManager?.updateViewLayout(cursorView, p) }
+              }
+
+              private fun triggerClickAt(x: Float, y: Float) {
+                  cursorView?.pulseClick()
+                  if (FloatingMyraService.isPointInsideOrb(x, y)) {
+                      val orbIntent = Intent(this, FloatingMyraService::class.java).apply {
+                          action = FloatingMyraService.ACTION_LISTEN
+                      }
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          startForegroundService(orbIntent)
+                      } else {
+                          startService(orbIntent)
+                      }
+                      return
+                  }
+                  MyraAccessibilityService.instance?.tapAt(x, y)
+              }
+
+              private fun setupPointerView() {
+                  val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
+                  windowManager = wm
+                  val dm = resources.displayMetrics
+                  currentX = dm.widthPixels * 0.5f
+                  currentY = dm.heightPixels * 0.55f
+                  anchorX = currentX
+                  anchorY = currentY
+                  dwellStartMs = System.currentTimeMillis()
+
+                  val sizePx = (44 * dm.density).toInt()
+                  val view = PointerCursorView(this)
+                  cursorView = view
+
+                  val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                  } else {
+                      @Suppress("DEPRECATION")
+                      WindowManager.LayoutParams.TYPE_PHONE
+                  }
+
+                  val params = WindowManager.LayoutParams(
+                      sizePx,
+                      sizePx,
+                      typeFlag,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = (currentX - sizePx / 2f).toInt()
+                      y = (currentY - sizePx / 2f).toInt()
+                  }
+                  cursorParams = params
+                  runCatching { wm.addView(view, params) }
+              }
+
+              override fun onDestroy() {
+                  mainHandler.removeCallbacks(dwellChecker)
+                  cursorView?.let { v -> runCatching { windowManager?.removeView(v) } }
+                  cursorView = null
+                  super.onDestroy()
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              private class PointerCursorView(context: Context) : View(context) {
+                  private var dwellProgress: Float = 0f
+                  private var clickedFlash: Boolean = false
+
+                  private val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.parseColor("#E11D48")
+                      style = Paint.Style.STROKE
+                      strokeWidth = 5f
+                  }
+                  private val innerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                      color = Color.parseColor("#00FF66")
+                      style = Paint.Style.FILL
+                  }
+
+                  fun setDwellProgress(p: Float) {
+                      dwellProgress = p.coerceIn(0f, 1f)
+                      invalidate()
+                  }
+
+                  fun pulseClick() {
+                      clickedFlash = true
+                      invalidate()
+                      postDelayed({
+                          clickedFlash = false
+                          invalidate()
+                      }, 220L)
+                  }
+
+                  override fun onDraw(canvas: Canvas) {
+                      super.onDraw(canvas)
+                      val cx = width / 2f
+                      val cy = height / 2f
+                      val r = minOf(width, height) * 0.34f
+                      outerPaint.color = if (clickedFlash) Color.parseColor("#00FF66") else Color.parseColor("#E11D48")
+                      canvas.drawCircle(cx, cy, r, outerPaint)
+                      if (dwellProgress > 0.02f) {
+                          canvas.drawArc(
+                              cx - r * 1.18f,
+                              cy - r * 1.18f,
+                              cx + r * 1.18f,
+                              cy + r * 1.18f,
+                              -90f,
+                              360f * dwellProgress,
+                              false,
+                              outerPaint
+                          )
+                      }
+                      canvas.drawCircle(cx, cy, r * 0.36f, innerPaint)
+                  }
+              }
+
+              companion object {
+                  const val ACTION_MOVE_NORM = "com.myra.assistant.pointer.MOVE_NORM"
+                  const val ACTION_CLICK_CURRENT = "com.myra.assistant.pointer.CLICK_CURRENT"
+                  const val EXTRA_NX = "extra_nx"
+                  const val EXTRA_NY = "extra_ny"
+
+                  fun updatePointer(context: Context, nx: Float, ny: Float) {
+                      if (!Settings.canDrawOverlays(context)) return
+                      val i = Intent(context, PointerOverlayService::class.java).apply {
+                          action = ACTION_MOVE_NORM
+                          putExtra(EXTRA_NX, nx)
+                          putExtra(EXTRA_NY, ny)
+                      }
+                      context.startService(i)
+                  }
+
+                  fun clickPointer(context: Context) {
+                      if (!Settings.canDrawOverlays(context)) return
+                      val i = Intent(context, PointerOverlayService::class.java).apply {
+                          action = ACTION_CLICK_CURRENT
+                      }
+                      context.startService(i)
+                  }
+              }
+          }
+          EOF
+
           cat << 'EOF' > app/src/main/java/com/myra/assistant/gesture/GestureCameraActivity.kt
           package com.myra.assistant.gesture
 
@@ -1421,13 +1668,16 @@ jobs:
               private lateinit var speaker: MyraVoiceSpeaker
               private lateinit var statusView: TextView
 
-              private var prevCenterX: Float? = null
-              private var prevCenterY: Float? = null
-              private var lastActionTimeMs: Long = 0L
+              private var prevX: Float? = null
+              private var prevY: Float? = null
+              private var smoothX: Float = 0.5f
+              private var smoothY: Float = 0.55f
+              private var lastScrollMs: Long = 0L
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   speaker = MyraVoiceSpeaker(this)
+                  PointerOverlayService.updatePointer(this, smoothX, smoothY)
 
                   val root = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
@@ -1436,9 +1686,9 @@ jobs:
                   }
 
                   statusView = TextView(this).apply {
-                      text = "HAND GESTURE ENGINE ACTIVE\nWave hand Up/Down to scroll TikTok or Left/Right for Back/Pause"
+                      text = "REAL CAMERA HAND & POINTER CONTROL\nMove hand to steer pointer; hold still over an app/sphere to press, or swipe Up/Down to scroll TikTok"
                       setTextColor(Color.WHITE)
-                      textSize = 14f
+                      textSize = 13f
                       setPadding(0, 0, 0, 12)
                   }
                   root.addView(statusView)
@@ -1463,22 +1713,27 @@ jobs:
                           setTextColor(Color.WHITE)
                           setOnClickListener {
                               val res = MyraAccessibilityService.performDeviceAction(this@GestureCameraActivity, action)
-                              statusView.text = "Gesture Action: $res"
+                              statusView.text = "Action: $res"
                               speaker.speak(res)
                           }
                       }
                   }
 
+                  controls.addView(actionBtn("Press Here", "press"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
                   controls.addView(actionBtn("Scroll Next", "next"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
                   controls.addView(actionBtn("Scroll Prev", "previous"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
-                  controls.addView(actionBtn("Pause", "pause"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = 8 })
                   controls.addView(actionBtn("Back", "back"), LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+
+                  controls.getChildAt(0).setOnClickListener {
+                      PointerOverlayService.clickPointer(this@GestureCameraActivity)
+                      statusView.text = "Pressed at pointer position"
+                  }
 
                   root.addView(controls)
                   setContentView(root)
 
                   startCameraTracking(previewView)
-                  speaker.speak("Hand gesture control started")
+                  speaker.speak("Camera hand pointer active")
               }
 
               private fun startCameraTracking(previewView: PreviewView) {
@@ -1494,7 +1749,7 @@ jobs:
                           .build()
 
                       analysis.setAnalyzer(analyzerExecutor) { imageProxy ->
-                          detectHandMotion(imageProxy)
+                          processFrame(imageProxy)
                       }
 
                       val selector = if (provider.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA)) {
@@ -1510,7 +1765,7 @@ jobs:
                   }, ContextCompat.getMainExecutor(this))
               }
 
-              private fun detectHandMotion(image: ImageProxy) {
+              private fun processFrame(image: ImageProxy) {
                   val plane = image.planes.firstOrNull() ?: run {
                       image.close()
                       return
@@ -1518,58 +1773,63 @@ jobs:
                   val buf = plane.buffer
                   val w = image.width
                   val h = image.height
+
                   var sumX = 0.0
                   var sumY = 0.0
                   var weightSum = 0.0
-                  var brightPixels = 0
+                  var samples = 0
 
                   val step = 4
                   for (y in 0 until h step step) {
-                      val rowOffset = y * plane.rowStride
+                      val rowOff = y * plane.rowStride
                       for (x in 0 until w step step) {
-                          val idx = rowOffset + x * plane.pixelStride
+                          val idx = rowOff + x * plane.pixelStride
                           if (idx >= 0 && idx < buf.capacity()) {
                               val lum = buf.get(idx).toInt() and 0xFF
-                              if (lum > 155) {
-                                  val weight = (lum - 150).toDouble()
+                              if (lum in 110..235) {
+                                  val weight = (lum - 100).toDouble()
                                   sumX += x * weight
                                   sumY += y * weight
                                   weightSum += weight
-                                  brightPixels++
+                                  samples++
                               }
                           }
                       }
                   }
                   image.close()
 
-                  if (brightPixels < 25 || weightSum <= 0.0) return
-                  val cx = (sumX / weightSum / w).toFloat()
-                  val cy = (sumY / weightSum / h).toFloat()
+                  if (samples < 35 || weightSum <= 0.0) return
+
+                  // Mirror horizontal for front camera natural hand movement
+                  val rawNormX = (1.0 - (sumX / weightSum / w)).toFloat().coerceIn(0.05f, 0.95f)
+                  val rawNormY = (sumY / weightSum / h).toFloat().coerceIn(0.08f, 0.92f)
+
+                  smoothX = smoothX + (rawNormX - smoothX) * 0.45f
+                  smoothY = smoothY + (rawNormY - smoothY) * 0.45f
 
                   val now = System.currentTimeMillis()
-                  val px = prevCenterX
-                  val py = prevCenterY
-                  prevCenterX = cx
-                  prevCenterY = cy
+                  val px = prevX
+                  val py = prevY
+                  prevX = smoothX
+                  prevY = smoothY
 
-                  if (px == null || py == null || now - lastActionTimeMs < 1300L) return
-
-                  val dx = cx - px
-                  val dy = cy - py
-
-                  val triggerAction = when {
-                      abs(dy) > 0.16f && dy > 0f -> "next"
-                      abs(dy) > 0.16f && dy < 0f -> "previous"
-                      abs(dx) > 0.18f && dx < 0f -> "back"
-                      abs(dx) > 0.18f && dx > 0f -> "pause"
-                      else -> null
+                  mainHandler.post {
+                      PointerOverlayService.updatePointer(this, smoothX, smoothY)
                   }
 
-                  if (triggerAction != null) {
-                      lastActionTimeMs = now
-                      mainHandler.post {
-                          val result = MyraAccessibilityService.performDeviceAction(this, triggerAction)
-                          statusView.text = "Gesture ($triggerAction): $result"
+                  if (px != null && py != null && now - lastScrollMs > 1250L) {
+                      val dy = smoothY - py
+                      val scrollCmd = when {
+                          abs(dy) > 0.19f && dy > 0f -> "next"
+                          abs(dy) > 0.19f && dy < 0f -> "previous"
+                          else -> null
+                      }
+                      if (scrollCmd != null) {
+                          lastScrollMs = now
+                          mainHandler.post {
+                              val res = MyraAccessibilityService.performDeviceAction(this, scrollCmd)
+                              statusView.text = "Hand Gesture ($scrollCmd): $res"
+                          }
                       }
                   }
               }
@@ -1585,11 +1845,13 @@ jobs:
           cat << 'EOF' > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
           package com.myra.assistant.overlay
 
+          import android.Manifest
           import android.app.Notification
           import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.app.Service
           import android.content.Intent
+          import android.content.pm.PackageManager
           import android.graphics.PixelFormat
           import android.os.Build
           import android.os.Bundle
@@ -1604,6 +1866,7 @@ jobs:
           import android.view.View
           import android.view.WindowManager
           import androidx.core.app.NotificationCompat
+          import androidx.core.content.ContextCompat
           import com.myra.assistant.accessibility.MyraAccessibilityService
           import com.myra.assistant.ai.MultiAiBrain
           import com.myra.assistant.data.ChatHistoryEntity
@@ -1632,10 +1895,11 @@ jobs:
               private var overlayParams: WindowManager.LayoutParams? = null
               private var speechRecognizer: SpeechRecognizer? = null
               private var isListening = false
-              private var awaitCommandAfterWake = false
+              private var isDestroyed = false
 
               override fun onCreate() {
                   super.onCreate()
+                  activeInstance = this
                   prefs = MyraPrefs(this)
                   brain = MultiAiBrain()
                   speaker = MyraVoiceSpeaker(this) { speaking ->
@@ -1643,15 +1907,15 @@ jobs:
                           orbView?.setSphereColor(prefs.getSphereColorInt())
                           orbView?.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.95f)
                       } else if (!isListening) {
-                          orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.2f)
+                          orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
                       }
                   }
                   startForegroundServiceNotification()
                   setupFloatingOrb()
-                  startVoiceListening()
               }
 
               override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  activeInstance = this
                   if (orbView == null) {
                       setupFloatingOrb()
                   }
@@ -1668,23 +1932,40 @@ jobs:
               }
 
               fun startVoiceListening() {
-                  if (!SpeechRecognizer.isRecognitionAvailable(this)) return
+                  if (isDestroyed) return
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                      != PackageManager.PERMISSION_GRANTED
+                  ) {
+                      return
+                  }
                   mainHandler.post {
+                      if (isDestroyed) return@post
                       runCatching {
+                          speechRecognizer?.cancel()
                           speechRecognizer?.destroy()
-                          val recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                          speechRecognizer = null
+
+                          val recognizer = when {
+                              SpeechRecognizer.isRecognitionAvailable(this) ->
+                                  SpeechRecognizer.createSpeechRecognizer(this)
+                              Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                  SpeechRecognizer.isOnDeviceRecognitionAvailable(this) ->
+                                  SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                              else -> null
+                          } ?: return@runCatching
+
                           recognizer.setRecognitionListener(object : RecognitionListener {
                               override fun onReadyForSpeech(params: Bundle?) {
                                   isListening = true
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.45f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.55f)
                               }
 
                               override fun onBeginningOfSpeech() {
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.85f)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.9f)
                               }
 
                               override fun onRmsChanged(rmsdB: Float) {
-                                  val norm = ((rmsdB + 2f) / 10f).coerceIn(0.2f, 1.0f)
+                                  val norm = ((rmsdB + 2f) / 9f).coerceIn(0.25f, 1.0f)
                                   orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, norm)
                               }
 
@@ -1692,12 +1973,12 @@ jobs:
 
                               override fun onEndOfSpeech() {
                                   isListening = false
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.6f)
                               }
 
                               override fun onError(error: Int) {
                                   isListening = false
-                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.2f)
-                                  mainHandler.postDelayed({ startVoiceListening() }, 1200L)
+                                  orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
                               }
 
                               override fun onResults(results: Bundle?) {
@@ -1705,12 +1986,23 @@ jobs:
                                   val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                                   val spoken = matches?.firstOrNull()?.trim().orEmpty()
                                   if (spoken.isNotBlank()) {
-                                      processSpokenInput(spoken)
+                                      handleUserCommand(spoken)
+                                  } else {
+                                      orbView?.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
                                   }
-                                  mainHandler.postDelayed({ startVoiceListening() }, 900L)
                               }
 
-                              override fun onPartialResults(partialResults: Bundle?) = Unit
+                              override fun onPartialResults(partialResults: Bundle?) {
+                                  val partial = partialResults
+                                      ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                      ?.firstOrNull()
+                                      ?.trim()
+                                      .orEmpty()
+                                  if (partial.isNotBlank()) {
+                                      orbView?.setAvatarState(AvatarHologramView.AvatarState.LISTENING, 0.85f)
+                                  }
+                              }
+
                               override fun onEvent(eventType: Int, params: Bundle?) = Unit
                           })
 
@@ -1720,32 +2012,14 @@ jobs:
                                   RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
                               )
                               putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                              putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                               putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                              putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L)
+                              putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 900L)
                           }
                           recognizer.startListening(intent)
                           speechRecognizer = recognizer
                       }
-                  }
-              }
-
-              private fun processSpokenInput(spoken: String) {
-                  val wake = prefs.getWakeWord()
-                  val lower = spoken.lowercase()
-                  if (awaitCommandAfterWake) {
-                      awaitCommandAfterWake = false
-                      handleUserCommand(spoken)
-                      return
-                  }
-                  if (lower.startsWith("$wake ") || lower == wake) {
-                      val cmd = spoken.substringAfter(wake, "").trim()
-                      if (cmd.isNotBlank()) {
-                          handleUserCommand(cmd)
-                      } else {
-                          awaitCommandAfterWake = true
-                          speaker.speak("Yes, I am listening.")
-                      }
-                  } else {
-                      handleUserCommand(spoken)
                   }
               }
 
@@ -1770,12 +2044,12 @@ jobs:
                           return
                       }
 
-                      lower.contains("gesture") || lower.contains("hand control") || lower.contains("ishara") -> {
+                      lower.contains("gesture") || lower.contains("hand control") || lower.contains("ishara") || lower.contains("pointer") -> {
                           val gIntent = Intent(this, GestureCameraActivity::class.java).apply {
                               addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                           }
                           startActivity(gIntent)
-                          val msg = "Hand gesture camera control started"
+                          val msg = "Hand gesture pointer camera started"
                           saveHistory(prefs.getProvider().displayName, command, msg, "Gesture Mode")
                           speaker.speak(msg)
                           return
@@ -1903,6 +2177,15 @@ jobs:
                   }
               }
 
+              private fun containsScreenPoint(x: Float, y: Float): Boolean {
+                  val p = overlayParams ?: return false
+                  val left = p.x.toFloat()
+                  val top = p.y.toFloat()
+                  val right = left + p.width
+                  val bottom = top + p.height
+                  return x in left..right && y in top..bottom
+              }
+
               private fun setupFloatingOrb() {
                   if (orbView != null) return
                   val wm = getSystemService(WINDOW_SERVICE) as? WindowManager ?: return
@@ -1915,7 +2198,7 @@ jobs:
                   }
                   orbView = orb
 
-                  val sizePx = (112 * resources.displayMetrics.density).toInt()
+                  val sizePx = (168 * resources.displayMetrics.density).toInt()
                   val typeFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                   } else {
@@ -1931,8 +2214,8 @@ jobs:
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = 48
-                      y = 260
+                      x = 32
+                      y = 220
                   }
                   overlayParams = params
 
@@ -1960,7 +2243,7 @@ jobs:
                           MotionEvent.ACTION_UP -> {
                               val dx = abs(event.rawX - startX)
                               val dy = abs(event.rawY - startY)
-                              if (dx < 14f && dy < 14f) {
+                              if (dx < 16f && dy < 16f) {
                                   startVoiceListening()
                               }
                               true
@@ -1985,7 +2268,7 @@ jobs:
 
                   val notification: Notification = NotificationCompat.Builder(this, channelId)
                       .setContentTitle("Myra Floating Sphere")
-                      .setContentText("Active in background — tap orb or say '${prefs.getWakeWord()}'")
+                      .setContentText("Tap floating sphere to listen and run voice commands")
                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                       .setOngoing(true)
                       .build()
@@ -1994,6 +2277,9 @@ jobs:
               }
 
               override fun onDestroy() {
+                  isDestroyed = true
+                  if (activeInstance == this) activeInstance = null
+                  speechRecognizer?.cancel()
                   speechRecognizer?.destroy()
                   speechRecognizer = null
                   speaker.shutdown()
@@ -2006,9 +2292,16 @@ jobs:
               override fun onBind(intent: Intent?): IBinder? = null
 
               companion object {
+                  @Volatile
+                  var activeInstance: FloatingMyraService? = null
+
                   const val ACTION_LISTEN = "com.myra.assistant.action.LISTEN"
                   const val ACTION_PROMPT = "com.myra.assistant.action.PROMPT"
                   const val EXTRA_PROMPT = "extra_prompt"
+
+                  fun isPointInsideOrb(x: Float, y: Float): Boolean {
+                      return activeInstance?.containsScreenPoint(x, y) == true
+                  }
               }
           }
           EOF
@@ -2062,7 +2355,7 @@ jobs:
                   })
 
                   layout.addView(Button(this).apply {
-                      text = "3. Launch Hand Gesture Camera"
+                      text = "3. Launch Hand Gesture Pointer Camera"
                       setBackgroundColor(Color.parseColor("#E11D48"))
                       setTextColor(Color.WHITE)
                       setOnClickListener {
@@ -2144,7 +2437,7 @@ jobs:
                   root.addView(title)
 
                   val previewSphere = AvatarHologramView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(300, 250).apply {
+                      layoutParams = LinearLayout.LayoutParams(340, 290).apply {
                           gravity = android.view.Gravity.CENTER_HORIZONTAL
                       }
                       setSphereColor(prefs.getSphereColorInt())
@@ -2288,19 +2581,6 @@ jobs:
                   })
                   root.addView(keyInput)
 
-                  val wakeInput = EditText(this).apply {
-                      setText(prefs.getWakeWord())
-                      hint = "Wake word (e.g. myra)"
-                      setTextColor(Color.parseColor("#111827"))
-                      setHintTextColor(Color.GRAY)
-                  }
-                  root.addView(TextView(this).apply {
-                      text = "Wake Word"
-                      setTextColor(Color.parseColor("#111827"))
-                      setPadding(0, 12, 0, 4)
-                  })
-                  root.addView(wakeInput)
-
                   val saveBtn = Button(this).apply {
                       text = "SAVE SETTINGS"
                       setBackgroundColor(Color.parseColor("#E11D48"))
@@ -2318,7 +2598,6 @@ jobs:
                           prefs.setProvider(chosenProvider)
                           prefs.setModel(chosenProvider, selectedModel)
                           prefs.setApiKey(chosenProvider, keyInput.text.toString())
-                          prefs.setWakeWord(wakeInput.text.toString())
                           prefs.setTtsVoiceName(selectedVoice)
                           Toast.makeText(
                               this@SettingsActivity,
@@ -2458,6 +2737,7 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.speech.RecognizerIntent
           import android.view.Gravity
           import android.view.View
           import android.widget.Button
@@ -2484,6 +2764,7 @@ jobs:
           import com.myra.assistant.ui.SetupWizardActivity
           import com.myra.assistant.voice.MyraVoiceSpeaker
           import kotlinx.coroutines.launch
+          import java.util.Locale
 
           class MainActivity : AppCompatActivity() {
 
@@ -2496,6 +2777,21 @@ jobs:
               private val permLauncher = registerForActivityResult(
                   ActivityResultContracts.RequestMultiplePermissions()
               ) { }
+
+              private val voiceDialogLauncher = registerForActivityResult(
+                  ActivityResultContracts.StartActivityForResult()
+              ) { res ->
+                  if (res.resultCode == RESULT_OK) {
+                      val spoken = res.data
+                          ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                          ?.firstOrNull()
+                          ?.trim()
+                          .orEmpty()
+                      if (spoken.isNotBlank()) {
+                          executeAppCommand(spoken)
+                      }
+                  }
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -2617,8 +2913,8 @@ jobs:
                       setOnClickListener { launchFloatingOrb() }
                   }
 
-                  innerAura.addView(emblemView, LinearLayout.LayoutParams(228, 228))
-                  outerAura.addView(innerAura, LinearLayout.LayoutParams(264, 264))
+                  innerAura.addView(emblemView, LinearLayout.LayoutParams(248, 248))
+                  outerAura.addView(innerAura, LinearLayout.LayoutParams(286, 286))
 
                   val helloTitle = TextView(this).apply {
                       text = "Hello!"
@@ -2684,7 +2980,7 @@ jobs:
                       setOnClickListener {
                           val prompt = msgInput.text.toString().trim()
                           if (prompt.isNotBlank()) {
-                              sendPromptToMyra(prompt)
+                              executeAppCommand(prompt)
                               msgInput.text.clear()
                           }
                       }
@@ -2720,13 +3016,13 @@ jobs:
                       }
                   }
 
-                  val waveCard = makeActionCard("Floating Orb") { launchFloatingOrb() }
-                  val gestureCard = makeActionCard("Hand Gesture") {
+                  val waveCard = makeActionCard("Voice") { triggerAppMic() }
+                  val cameraCard = makeActionCard("Camera") {
                       startActivity(Intent(this@MainActivity, GestureCameraActivity::class.java))
                   }
 
                   quickRow.addView(waveCard, LinearLayout.LayoutParams(0, 114, 1f).apply { marginEnd = 10 })
-                  quickRow.addView(gestureCard, LinearLayout.LayoutParams(0, 114, 1f).apply { marginStart = 10 })
+                  quickRow.addView(cameraCard, LinearLayout.LayoutParams(0, 114, 1f).apply { marginStart = 10 })
 
                   val micOuterRing = LinearLayout(this).apply {
                       gravity = Gravity.CENTER
@@ -2738,21 +3034,17 @@ jobs:
 
                   val centerMic = Button(this).apply {
                       text = "MIC"
-                      textSize = 13f
+                      textSize = 14f
                       setTextColor(Color.WHITE)
                       background = GradientDrawable().apply {
                           shape = GradientDrawable.OVAL
                           setColor(Color.parseColor("#6B0F1A"))
                       }
                       setOnClickListener {
-                          launchFloatingOrb()
-                          val listenIntent = Intent(this@MainActivity, FloatingMyraService::class.java).apply {
-                              action = FloatingMyraService.ACTION_LISTEN
-                          }
-                          startService(listenIntent)
+                          triggerAppMic()
                       }
                   }
-                  micOuterRing.addView(centerMic, LinearLayout.LayoutParams(136, 136))
+                  micOuterRing.addView(centerMic, LinearLayout.LayoutParams(142, 142))
 
                   navBar = LiquidPillNavBar(this).apply {
                       setBackgroundColor(Color.WHITE)
@@ -2795,7 +3087,7 @@ jobs:
                       ).apply { this.topMargin = topMargin })
                   }
 
-                  body.addView(outerAura, LinearLayout.LayoutParams(300, 300).apply { topMargin = 6 })
+                  body.addView(outerAura, LinearLayout.LayoutParams(322, 322).apply { topMargin = 6 })
                   body.addView(helloTitle)
                   body.addView(replyText)
                   body.addView(dottedDivider)
@@ -2807,7 +3099,7 @@ jobs:
                       addView(quickRow)
                   }
                   addViewFull(moreContainer, 6)
-                  body.addView(micOuterRing, LinearLayout.LayoutParams(162, 162).apply { topMargin = 16 })
+                  body.addView(micOuterRing, LinearLayout.LayoutParams(168, 168).apply { topMargin = 16 })
 
                   scroll.addView(body)
                   outer.addView(topBar)
@@ -2817,14 +3109,104 @@ jobs:
                   navBar.selectTab(0, animate = false)
               }
 
-              private fun sendPromptToMyra(prompt: String) {
+              private fun triggerAppMic() {
+                  val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                      putExtra(
+                          RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                          RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                      )
+                      putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                      putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak your command...")
+                  }
+                  val launched = runCatching {
+                      voiceDialogLauncher.launch(intent)
+                      true
+                  }.getOrDefault(false)
+
+                  if (!launched && Settings.canDrawOverlays(this)) {
+                      val listenIntent = Intent(this, FloatingMyraService::class.java).apply {
+                          action = FloatingMyraService.ACTION_LISTEN
+                      }
+                      startService(listenIntent)
+                  }
+              }
+
+              private fun executeAppCommand(command: String) {
+                  val lower = command.lowercase().trim()
                   val p = prefs.getProvider()
                   val m = prefs.getModel(p)
                   val k = prefs.getApiKey(p)
-                  replyText.animateText("Thinking with $m...")
 
+                  val directResult: String? = when {
+                      lower.contains("scan screen") -> {
+                          val screenContent = MyraAccessibilityService.instance?.collectScreenText()
+                              ?: "Screen scan requires Myra Accessibility Service enabled."
+                          "Scanning screen:\n$screenContent"
+                      }
+                      lower.contains("gesture") || lower.contains("hand control") || lower.contains("ishara") || lower.contains("pointer") -> {
+                          startActivity(Intent(this, GestureCameraActivity::class.java))
+                          "Hand gesture pointer camera started"
+                      }
+                      lower.contains("wifi on") || lower == "turn on wifi" ->
+                          MyraAccessibilityService.setWifi(this, true)
+                      lower.contains("wifi off") || lower == "turn off wifi" ->
+                          MyraAccessibilityService.setWifi(this, false)
+                      lower.contains("torch on") || lower.contains("flashlight on") ->
+                          MyraAccessibilityService.setTorch(this, true)
+                      lower.contains("torch off") || lower.contains("flashlight off") ->
+                          MyraAccessibilityService.setTorch(this, false)
+                      lower.contains("screenshot") ->
+                          MyraAccessibilityService.performDeviceAction(this, "screenshot")
+                      lower.contains("clear tab") || lower.contains("recent") ->
+                          MyraAccessibilityService.performDeviceAction(this, "clear_tab")
+                      lower == "pause" || lower.contains("pause ") ->
+                          MyraAccessibilityService.performDeviceAction(this, "pause")
+                      lower == "home" || lower.contains("go home") || lower.contains("back") ->
+                          MyraAccessibilityService.performDeviceAction(this, if (lower.contains("back")) "back" else "home")
+                      lower.contains("youtube") && (lower.contains("search") || lower.contains("play")) -> {
+                          val song = command.replace(Regex("(?i)(youtube|search|play|on|from|karo|yeh|song)"), " ").trim()
+                          MyraAccessibilityService.searchAndPlayYouTube(this, song)
+                      }
+                      lower.contains("whatsapp") && (lower.contains("message") || lower.contains("send") || lower.contains("msg")) -> {
+                          val cleaned = command.replace(Regex("(?i)(send|whatsapp|message|msg|on|to|ko|par|bhaiji)"), " ").trim()
+                          val parts = cleaned.split(Regex("\\s+"), limit = 2)
+                          MyraAccessibilityService.sendWhatsAppMessage(this, parts.getOrNull(0).orEmpty(), parts.getOrNull(1).orEmpty())
+                      }
+                      lower.startsWith("open ") ->
+                          MyraAccessibilityService.launchAppByName(this, command.substringAfter("open ", "").trim())
+                      else -> null
+                  }
+
+                  val finalPrompt = if (lower.contains("scan screen") && directResult != null) {
+                      "Scan and explain everything shown on this screen in detail:\n$directResult"
+                  } else {
+                      command
+                  }
+
+                  if (directResult != null && !lower.contains("scan screen")) {
+                      replyText.animateText(directResult, 14L)
+                      speaker.speak(directResult)
+                      lifecycleScope.launch {
+                          runCatching {
+                              MyraDatabase.getInstance(this@MainActivity)
+                                  .chatHistoryDao()
+                                  .insert(
+                                      ChatHistoryEntity(
+                                          timestamp = System.currentTimeMillis(),
+                                          provider = p.displayName,
+                                          userPrompt = command,
+                                          assistantReply = directResult,
+                                          actionPerformed = "Voice/App Command"
+                                      )
+                                  )
+                          }
+                      }
+                      return
+                  }
+
+                  replyText.animateText("Thinking with $m...")
                   lifecycleScope.launch {
-                      val res = brain.ask(p, m, k, prompt)
+                      val res = brain.ask(p, m, k, finalPrompt)
                       val out = res.getOrElse { it.message ?: "Error" }
                       runCatching {
                           MyraDatabase.getInstance(this@MainActivity)
@@ -2833,7 +3215,7 @@ jobs:
                                   ChatHistoryEntity(
                                       timestamp = System.currentTimeMillis(),
                                       provider = p.displayName,
-                                      userPrompt = prompt,
+                                      userPrompt = command,
                                       assistantReply = out,
                                       actionPerformed = "App Prompt ($m)"
                                   )
