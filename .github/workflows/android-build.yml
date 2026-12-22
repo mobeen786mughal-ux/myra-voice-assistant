@@ -59,7 +59,7 @@ jobs:
           fi
 
           if [ -f build.gradle.kts ]; then
-            sed -i "s/id(\"org.jetbrains.kotlin.android\") version \"2.0.21\"/id(\"org.jetbrains.kotlin.android\") version \"1.9.25\"/g" build.gradle.kts
+            sed -i 's/id("org.jetbrains.kotlin.android") version "2.0.21"/id("org.jetbrains.kotlin.android") version "1.9.25"/g' build.gradle.kts
             sed -i "s/id('org.jetbrains.kotlin.android') version '2.0.21'/id('org.jetbrains.kotlin.android') version '1.9.25'/g" build.gradle.kts
           fi
 
@@ -212,6 +212,22 @@ jobs:
                 next
               }
               { print }
+            ' app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp
+            mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
+
+            awk '
+              {
+                o = gsub(/\{/, "{")
+                c = gsub(/\}/, "}")
+                balance += o - c
+                print
+              }
+              END {
+                while (balance > 0) {
+                  print "}"
+                  balance--
+                }
+              }
             ' app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp
             mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
           fi
