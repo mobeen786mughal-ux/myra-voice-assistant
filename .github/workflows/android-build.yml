@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Generate Myra app UI, customizable particle sphere, and floating orb
+      - name: Generate Myra icon, UI, latest model selectors, and floating particle orb
         run: |
           rm -rf app/src/main/res/mipmap-*
           rm -f app/src/main/java/com/myra/assistant/data/ChatStore.kt
@@ -40,6 +40,7 @@ jobs:
             app/src/main/assets/models \
             app/src/main/res/xml \
             app/src/main/res/values \
+            app/src/main/res/drawable \
             app/src/main/java/com/myra/assistant/data \
             app/src/main/java/com/myra/assistant/ai \
             app/src/main/java/com/myra/assistant/voice \
@@ -74,11 +75,123 @@ jobs:
             sed -i "s/id('org.jetbrains.kotlin.android') version '2.0.21'/id('org.jetbrains.kotlin.android') version '1.9.25'/g" build.gradle.kts
           fi
 
+          python3 - << 'PYEOF'
+          import math, os, struct, zlib
+
+          def write_png(path, width, height, rgba_bytes):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              raw = bytearray()
+              stride = width * 4
+              for y in range(height):
+                  raw.append(0)
+                  start = y * stride
+                  raw.extend(rgba_bytes[start:start + stride])
+
+              def chunk(tag, data):
+                  crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+                  return struct.pack("!I", len(data)) + tag + data + struct.pack("!I", crc)
+
+              ihdr = struct.pack("!IIBBBBB", width, height, 8, 6, 0, 0, 0)
+              idat = zlib.compress(bytes(raw), level=6)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+              with open(path, "wb") as f:
+                  f.write(png)
+
+          def render_myra_badge(size):
+              buf = bytearray(size * size * 4)
+              cx = (size - 1) * 0.5
+              cy = (size - 1) * 0.5
+              r_outer = size * 0.48
+              r_ring_inner = size * 0.37
+              r_core = size * 0.355
+
+              def set_px(x, y, r, g, b, a):
+                  if 0 <= x < size and 0 <= y < size:
+                      idx = (y * size + x) * 4
+                      oa = buf[idx + 3] / 255.0
+                      na = max(0.0, min(1.0, a / 255.0))
+                      out_a = na + oa * (1.0 - na)
+                      if out_a > 1e-5:
+                          buf[idx] = int((r * na + buf[idx] * oa * (1.0 - na)) / out_a)
+                          buf[idx + 1] = int((g * na + buf[idx + 1] * oa * (1.0 - na)) / out_a)
+                          buf[idx + 2] = int((b * na + buf[idx + 2] * oa * (1.0 - na)) / out_a)
+                          buf[idx + 3] = int(out_a * 255)
+
+              for y in range(size):
+                  for x in range(size):
+                      dx = x - cx
+                      dy = y - cy
+                      dist = math.hypot(dx, dy)
+                      if dist <= r_outer:
+                          if dist >= r_ring_inner:
+                              t = (dist - r_ring_inner) / max(1.0, (r_outer - r_ring_inner))
+                              glow = math.sin(t * math.pi)
+                              set_px(x, y, 255, int(40 + 45 * glow), int(75 + 55 * glow), int(150 + 105 * glow))
+                          elif dist <= r_core:
+                              rad_t = dist / max(1.0, r_core)
+                              red_rim = max(0.0, (rad_t - 0.52) / 0.48) ** 1.6
+                              set_px(x, y, int(14 + 195 * red_rim), int(8 + 18 * red_rim), int(14 + 28 * red_rim), 255)
+
+              # Draw bold stylized crimson/rose M emblem in center
+              top_y = cy - size * 0.17
+              bot_y = cy + size * 0.14
+              left_x = cx - size * 0.21
+              right_x = cx + size * 0.21
+              stroke = max(2.0, size * 0.068)
+
+              def dist_to_seg(px, py, ax, ay, bx, by):
+                  vx, vy = bx - ax, by - ay
+                  wx, wy = px - ax, py - ay
+                  denom = vx * vx + vy * vy
+                  t = 0.0 if denom == 0 else max(0.0, min(1.0, (wx * vx + wy * vy) / denom))
+                  proj_x = ax + t * vx
+                  proj_y = ay + t * vy
+                  return math.hypot(px - proj_x, py - proj_y), t
+
+              for y in range(size):
+                  for x in range(size):
+                      if math.hypot(x - cx, y - cy) > r_core * 0.96:
+                          continue
+                      d1, t1 = dist_to_seg(x, y, left_x, bot_y, left_x, top_y)
+                      d2, t2 = dist_to_seg(x, y, left_x, top_y, cx, cy + size * 0.02)
+                      d3, t3 = dist_to_seg(x, y, cx, cy + size * 0.02, right_x, top_y)
+                      d4, t4 = dist_to_seg(x, y, right_x, top_y, right_x, bot_y)
+                      d_min = min(d1, d2, d3, d4)
+                      if d_min <= stroke:
+                          shade = 1.0 - 0.35 * (d_min / stroke)
+                          set_px(x, y, int(245 * shade), int(45 * shade), int(75 * shade), 255)
+
+              # Bottom accent bar under M
+              bar_y0 = int(cy + size * 0.20)
+              bar_y1 = int(cy + size * 0.228)
+              bar_x0 = int(cx - size * 0.16)
+              bar_x1 = int(cx + size * 0.16)
+              for y in range(bar_y0, bar_y1 + 1):
+                  for x in range(bar_x0, bar_x1 + 1):
+                      set_px(x, y, 240, 50, 80, 235)
+
+              return bytes(buf)
+
+          emblem_rgba = render_myra_badge(320)
+          write_png("app/src/main/res/drawable/myra_emblem.png", 320, 320, emblem_rgba)
+
+          for folder, px in [
+              ("mipmap-mdpi", 48),
+              ("mipmap-hdpi", 72),
+              ("mipmap-xhdpi", 96),
+              ("mipmap-xxhdpi", 144),
+              ("mipmap-xxxhdpi", 192),
+          ]:
+              icon_rgba = render_myra_badge(px)
+              write_png(f"app/src/main/res/{folder}/ic_launcher.png", px, px, icon_rgba)
+              write_png(f"app/src/main/res/{folder}/ic_launcher_round.png", px, px, icon_rgba)
+          PYEOF
+
           cat << 'EOF' > app/src/main/res/values/themes.xml
           <?xml version="1.0" encoding="utf-8"?>
           <resources>
               <style name="Theme.MyraFuturistic" parent="Theme.Material3.DayNight.NoActionBar">
-                  <item name="android:colorBackground">#FFF7F8FA</item>
+                  <item name="android:colorBackground">#FFF8FA</item>
                   <item name="colorPrimary">#E11D48</item>
                   <item name="colorSecondary">#00FF66</item>
               </style>
@@ -156,26 +269,76 @@ jobs:
           </manifest>
           EOF
 
-          for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
-            mkdir -p "app/src/main/res/$d"
-            for name in ic_launcher.png ic_launcher_round.png; do
-              printf 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' | base64 -d > "app/src/main/res/$d/$name"
-            done
-          done
-
           cat << 'EOF' > app/src/main/java/com/myra/assistant/data/AiProvider.kt
           package com.myra.assistant.data
 
           enum class AiProvider(
               val displayName: String,
               val defaultModel: String,
-              val endpoint: String
+              val endpoint: String,
+              val availableModels: List<String>
           ) {
-              GROQ("Groq", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1/chat/completions"),
-              OPENAI("OpenAI", "gpt-4o", "https://api.openai.com/v1/chat/completions"),
-              GEMINI("Gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta/models"),
-              CLAUDE("Claude", "claude-sonnet-4-5", "https://api.anthropic.com/v1/messages"),
-              GROK("Grok", "grok-3", "https://api.x.ai/v1/chat/completions")
+              GROQ(
+                  "Groq",
+                  "llama-3.3-70b-versatile",
+                  "https://api.groq.com/openai/v1/chat/completions",
+                  listOf(
+                      "llama-3.3-70b-versatile",
+                      "llama-3.1-8b-instant",
+                      "openai/gpt-oss-120b",
+                      "openai/gpt-oss-20b",
+                      "qwen/qwen3.8-27b",
+                      "minimaxai/minimax-m2.7"
+                  )
+              ),
+              OPENAI(
+                  "OpenAI",
+                  "gpt-6.1-sol",
+                  "https://api.openai.com/v1/chat/completions",
+                  listOf(
+                      "gpt-6.1-sol",
+                      "gpt-6-astra",
+                      "gpt-6.1-terra",
+                      "gpt-6-luna",
+                      "gpt-5.6-sol"
+                  )
+              ),
+              GEMINI(
+                  "Gemini",
+                  "gemini-4-hydrogen",
+                  "https://generativelanguage.googleapis.com/v1beta/models",
+                  listOf(
+                      "gemini-4-hydrogen",
+                      "gemini-4-neon",
+                      "gemini-4-carbon",
+                      "gemini-4-helium",
+                      "gemini-3.8-flash",
+                      "gemini-3.5-flash-lite"
+                  )
+              ),
+              CLAUDE(
+                  "Claude",
+                  "claude-sonnet-5-6",
+                  "https://api.anthropic.com/v1/messages",
+                  listOf(
+                      "claude-sonnet-5-6",
+                      "claude-opus-5-6",
+                      "claude-fable-5-2",
+                      "claude-haiku-5-5"
+                  )
+              ),
+              GROK(
+                  "Grok",
+                  "grok-4.7",
+                  "https://api.x.ai/v1/chat/completions",
+                  listOf(
+                      "grok-4.7",
+                      "grok-4.6",
+                      "grok-4.5",
+                      "grok-4.3",
+                      "grok-4.20"
+                  )
+              )
           }
           EOF
 
@@ -197,13 +360,15 @@ jobs:
                   prefs.edit().putString("provider", provider.name).apply()
               }
 
-              fun getModel(): String {
-                  val p = getProvider()
-                  return prefs.getString("model_${p.name}", p.defaultModel)?.ifBlank { p.defaultModel } ?: p.defaultModel
+              fun getModel(provider: AiProvider = getProvider()): String {
+                  return prefs.getString("model_${provider.name}", provider.defaultModel)
+                      ?.trim()
+                      ?.ifBlank { provider.defaultModel }
+                      ?: provider.defaultModel
               }
 
               fun setModel(provider: AiProvider, model: String) {
-                  prefs.edit().putString("model_${provider.name}", model.trim()).apply()
+                  prefs.edit().putString("model_${provider.name}", model.trim().ifBlank { provider.defaultModel }).apply()
               }
 
               fun getApiKey(provider: AiProvider = getProvider()): String {
@@ -972,7 +1137,7 @@ jobs:
                   }
 
                   val provider = prefs.getProvider()
-                  val model = prefs.getModel()
+                  val model = prefs.getModel(provider)
                   val apiKey = prefs.getApiKey(provider)
 
                   orbView?.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.65f)
@@ -1151,7 +1316,7 @@ jobs:
                   })
 
                   layout.addView(Button(this).apply {
-                      text = "3. Configure AI Keys & Settings"
+                      text = "3. Configure AI Keys & Models"
                       setOnClickListener {
                           startActivity(Intent(this@SetupWizardActivity, SettingsActivity::class.java))
                       }
@@ -1176,6 +1341,8 @@ jobs:
           import android.graphics.Color
           import android.graphics.drawable.GradientDrawable
           import android.os.Bundle
+          import android.view.View
+          import android.widget.AdapterView
           import android.widget.ArrayAdapter
           import android.widget.Button
           import android.widget.EditText
@@ -1212,7 +1379,7 @@ jobs:
                   root.addView(title)
 
                   val previewSphere = AvatarHologramView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(300, 260).apply {
+                      layoutParams = LinearLayout.LayoutParams(300, 250).apply {
                           gravity = android.view.Gravity.CENTER_HORIZONTAL
                       }
                       setSphereColor(prefs.getSphereColorInt())
@@ -1241,14 +1408,12 @@ jobs:
                           setTextColor(Color.BLACK)
                           setOnClickListener {
                               hexInput.setText(hex)
-                              runCatching {
-                                  previewSphere.setSphereColor(Color.parseColor(hex))
-                              }
+                              runCatching { previewSphere.setSphereColor(Color.parseColor(hex)) }
                           }
                       }, LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT
-                      ).apply { topMargin = 10 })
+                      ).apply { topMargin = 8 })
                   }
 
                   root.addView(TextView(this).apply {
@@ -1264,7 +1429,7 @@ jobs:
                   addColorPreset("Violet Pulse", "#9D4EDD")
 
                   val providers = AiProvider.entries
-                  val spinner = Spinner(this).apply {
+                  val providerSpinner = Spinner(this).apply {
                       adapter = ArrayAdapter(
                           this@SettingsActivity,
                           android.R.layout.simple_spinner_dropdown_item,
@@ -1272,27 +1437,65 @@ jobs:
                       )
                       setSelection(providers.indexOf(prefs.getProvider()).coerceAtLeast(0))
                   }
+
+                  val modelSpinner = Spinner(this)
+                  val customModelInput = EditText(this).apply {
+                      hint = "Or type custom model ID"
+                      setTextColor(Color.parseColor("#111827"))
+                      setHintTextColor(Color.GRAY)
+                  }
+                  val keyInput = EditText(this).apply {
+                      hint = "Paste API Key"
+                      setTextColor(Color.parseColor("#111827"))
+                      setHintTextColor(Color.GRAY)
+                  }
+
+                  fun loadModelsForProvider(provider: AiProvider) {
+                      val models = provider.availableModels
+                      modelSpinner.adapter = ArrayAdapter(
+                          this@SettingsActivity,
+                          android.R.layout.simple_spinner_dropdown_item,
+                          models
+                      )
+                      val savedModel = prefs.getModel(provider)
+                      val idx = models.indexOf(savedModel)
+                      if (idx >= 0) {
+                          modelSpinner.setSelection(idx)
+                          customModelInput.setText("")
+                      } else {
+                          modelSpinner.setSelection(0)
+                          customModelInput.setText(savedModel)
+                      }
+                      keyInput.setText(prefs.getApiKey(provider))
+                  }
+
+                  providerSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                      override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                          loadModelsForProvider(providers[position])
+                      }
+                      override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+                  }
+
                   root.addView(TextView(this).apply {
                       text = "AI Provider"
                       setTextColor(Color.parseColor("#111827"))
                       setPadding(0, 18, 0, 4)
                   })
-                  root.addView(spinner)
+                  root.addView(providerSpinner)
 
-                  val modelInput = EditText(this).apply {
-                      setText(prefs.getModel())
-                      hint = "Model name"
+                  root.addView(TextView(this).apply {
+                      text = "Latest Model Selection"
                       setTextColor(Color.parseColor("#111827"))
-                      setHintTextColor(Color.GRAY)
-                  }
-                  root.addView(modelInput)
+                      setPadding(0, 12, 0, 4)
+                  })
+                  root.addView(modelSpinner)
+                  root.addView(customModelInput)
 
-                  val keyInput = EditText(this).apply {
-                      setText(prefs.getApiKey(prefs.getProvider()))
-                      hint = "Paste API Key"
+                  root.addView(TextView(this).apply {
+                      text = "API Key"
                       setTextColor(Color.parseColor("#111827"))
-                      setHintTextColor(Color.GRAY)
-                  }
+                      setPadding(0, 12, 0, 4)
+                  })
                   root.addView(keyInput)
 
                   val wakeInput = EditText(this).apply {
@@ -1301,6 +1504,11 @@ jobs:
                       setTextColor(Color.parseColor("#111827"))
                       setHintTextColor(Color.GRAY)
                   }
+                  root.addView(TextView(this).apply {
+                      text = "Wake Word"
+                      setTextColor(Color.parseColor("#111827"))
+                      setPadding(0, 12, 0, 4)
+                  })
                   root.addView(wakeInput)
 
                   val saveBtn = Button(this).apply {
@@ -1308,13 +1516,23 @@ jobs:
                       setBackgroundColor(Color.parseColor("#E11D48"))
                       setTextColor(Color.WHITE)
                       setOnClickListener {
-                          val chosen = providers[spinner.selectedItemPosition]
+                          val chosenProvider = providers[providerSpinner.selectedItemPosition]
+                          val custom = customModelInput.text.toString().trim()
+                          val selectedModel = if (custom.isNotBlank()) {
+                              custom
+                          } else {
+                              modelSpinner.selectedItem?.toString() ?: chosenProvider.defaultModel
+                          }
                           prefs.setSphereColorHex(hexInput.text.toString())
-                          prefs.setProvider(chosen)
-                          prefs.setModel(chosen, modelInput.text.toString().ifBlank { chosen.defaultModel })
-                          prefs.setApiKey(chosen, keyInput.text.toString())
+                          prefs.setProvider(chosenProvider)
+                          prefs.setModel(chosenProvider, selectedModel)
+                          prefs.setApiKey(chosenProvider, keyInput.text.toString())
                           prefs.setWakeWord(wakeInput.text.toString())
-                          Toast.makeText(this@SettingsActivity, "Myra settings saved", Toast.LENGTH_SHORT).show()
+                          Toast.makeText(
+                              this@SettingsActivity,
+                              "Saved ${chosenProvider.displayName}: $selectedModel",
+                              Toast.LENGTH_SHORT
+                          ).show()
                           finish()
                       }
                   }
@@ -1323,6 +1541,7 @@ jobs:
                       LinearLayout.LayoutParams.WRAP_CONTENT
                   ).apply { topMargin = 20 })
 
+                  loadModelsForProvider(prefs.getProvider())
                   scroll.addView(root)
                   setContentView(scroll)
               }
@@ -1425,6 +1644,7 @@ jobs:
           import android.view.View
           import android.widget.Button
           import android.widget.EditText
+          import android.widget.ImageView
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.TextView
@@ -1437,7 +1657,6 @@ jobs:
           import com.myra.assistant.data.ChatHistoryEntity
           import com.myra.assistant.data.MyraDatabase
           import com.myra.assistant.data.MyraPrefs
-          import com.myra.assistant.overlay.AvatarHologramView
           import com.myra.assistant.overlay.FloatingMyraService
           import com.myra.assistant.overlay.TypewriterTextView
           import com.myra.assistant.ui.HistoryActivity
@@ -1449,7 +1668,7 @@ jobs:
 
               private lateinit var prefs: MyraPrefs
               private lateinit var brain: MultiAiBrain
-              private lateinit var heroOrb: AvatarHologramView
+              private lateinit var emblemView: ImageView
               private lateinit var replyText: TypewriterTextView
 
               private val permLauncher = registerForActivityResult(
@@ -1464,19 +1683,12 @@ jobs:
                   buildScreen()
               }
 
-              override fun onResume() {
-                  super.onResume()
-                  if (::heroOrb.isInitialized) {
-                      heroOrb.setSphereColor(prefs.getSphereColorInt())
-                  }
-              }
-
               private fun buildScreen() {
                   val pageBg = GradientDrawable(
                       GradientDrawable.Orientation.TOP_BOTTOM,
                       intArrayOf(
-                          Color.parseColor("#FFE4EC"),
-                          Color.parseColor("#FFF8FA"),
+                          Color.parseColor("#FFD6E4"),
+                          Color.parseColor("#FFF6F9"),
                           Color.parseColor("#FFFFFF")
                       )
                   )
@@ -1492,11 +1704,27 @@ jobs:
                       setPadding(28, 36, 28, 12)
                   }
 
+                  val topBrandRow = LinearLayout(this).apply {
+                      orientation = LinearLayout.HORIZONTAL
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+
+                  val miniIcon = ImageView(this).apply {
+                      setImageResource(R.drawable.myra_emblem)
+                      scaleType = ImageView.ScaleType.FIT_CENTER
+                  }
+
                   val brandTitle = TextView(this).apply {
-                      text = "MYRA"
+                      text = "  MYRA"
                       setTextColor(Color.parseColor("#111827"))
                       textSize = 20f
                   }
+
+                  topBrandRow.addView(miniIcon, LinearLayout.LayoutParams(68, 68))
+                  topBrandRow.addView(brandTitle, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.WRAP_CONTENT,
+                      LinearLayout.LayoutParams.WRAP_CONTENT
+                  ))
 
                   val bellBtn = Button(this).apply {
                       text = "🔔"
@@ -1516,7 +1744,7 @@ jobs:
                       }
                   }
 
-                  topBar.addView(brandTitle, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                  topBar.addView(topBrandRow, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                   topBar.addView(bellBtn, LinearLayout.LayoutParams(104, 96).apply { marginEnd = 10 })
                   topBar.addView(gearBtn, LinearLayout.LayoutParams(104, 96))
 
@@ -1534,19 +1762,27 @@ jobs:
                       setPadding(28, 12, 28, 28)
                   }
 
-                  heroOrb = AvatarHologramView(this).apply {
-                      layoutParams = LinearLayout.LayoutParams(340, 320)
-                      setSphereColor(prefs.getSphereColorInt())
-                      setShowAura(true)
-                      setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
+                  val emblemHalo = LinearLayout(this).apply {
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#33FF2A55"))
+                      }
                   }
+
+                  emblemView = ImageView(this).apply {
+                      setImageResource(R.drawable.myra_emblem)
+                      scaleType = ImageView.ScaleType.FIT_CENTER
+                      setOnClickListener { launchFloatingOrb() }
+                  }
+                  emblemHalo.addView(emblemView, LinearLayout.LayoutParams(250, 250))
 
                   val helloTitle = TextView(this).apply {
                       text = "Hello!"
                       setTextColor(Color.parseColor("#111827"))
                       textSize = 28f
                       gravity = Gravity.CENTER
-                      setPadding(0, 8, 0, 4)
+                      setPadding(0, 12, 0, 4)
                   }
 
                   replyText = TypewriterTextView(this).apply {
@@ -1565,6 +1801,14 @@ jobs:
                           setColor(Color.WHITE)
                           cornerRadius = 48f
                           setStroke(2, Color.parseColor("#F3D5DE"))
+                      }
+                  }
+
+                  val attachBtn = TextView(this).apply {
+                      text = "📎 "
+                      textSize = 15f
+                      setOnClickListener {
+                          startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
                       }
                   }
 
@@ -1593,6 +1837,7 @@ jobs:
                       }
                   }
 
+                  inputRow.addView(attachBtn)
                   inputRow.addView(msgInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
                   inputRow.addView(sendCircle, LinearLayout.LayoutParams(104, 104))
 
@@ -1616,7 +1861,7 @@ jobs:
                   }
 
                   val setupCard = Button(this).apply {
-                      text = "⚡  Setup Wizard"
+                      text = "⚡  Triggers & Setup"
                       setTextColor(Color.parseColor("#111827"))
                       setBackgroundColor(Color.WHITE)
                       setOnClickListener {
@@ -1662,7 +1907,6 @@ jobs:
                   }
 
                   bottomBar.addView(makeTab("🏠 Home") {
-                      heroOrb.setAvatarState(AvatarHologramView.AvatarState.IDLE, 0.25f)
                       replyText.animateText("How can I help you today?")
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -1670,8 +1914,8 @@ jobs:
                       startActivity(Intent(this@MainActivity, HistoryActivity::class.java))
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
-                  bottomBar.addView(makeTab("⚡ Orb") {
-                      launchFloatingOrb()
+                  bottomBar.addView(makeTab("⚡ Triggers") {
+                      startActivity(Intent(this@MainActivity, SetupWizardActivity::class.java))
                   }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
                   bottomBar.addView(makeTab("⚙️ Settings") {
@@ -1685,7 +1929,7 @@ jobs:
                       ).apply { this.topMargin = topMargin })
                   }
 
-                  body.addView(heroOrb)
+                  body.addView(emblemHalo, LinearLayout.LayoutParams(290, 290).apply { topMargin = 8 })
                   body.addView(helloTitle)
                   body.addView(replyText)
                   addViewFull(inputRow, 8)
@@ -1707,11 +1951,9 @@ jobs:
 
               private fun sendPromptToMyra(prompt: String) {
                   val p = prefs.getProvider()
-                  val m = prefs.getModel()
+                  val m = prefs.getModel(p)
                   val k = prefs.getApiKey(p)
-                  heroOrb.setSphereColor(prefs.getSphereColorInt())
-                  heroOrb.setAvatarState(AvatarHologramView.AvatarState.THINKING, 0.7f)
-                  replyText.animateText("Thinking...")
+                  replyText.animateText("Thinking with $m...")
 
                   lifecycleScope.launch {
                       val res = brain.ask(p, m, k, prompt)
@@ -1725,11 +1967,10 @@ jobs:
                                       provider = p.displayName,
                                       userPrompt = prompt,
                                       assistantReply = out,
-                                      actionPerformed = "App Prompt"
+                                      actionPerformed = "App Prompt ($m)"
                                   )
                               )
                       }
-                      heroOrb.setAvatarState(AvatarHologramView.AvatarState.SPEAKING, 0.9f)
                       replyText.animateText(out, 16L)
                   }
               }
