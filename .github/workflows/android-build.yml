@@ -149,11 +149,19 @@ jobs:
             mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
 
             awk '
-              /private fun playAnimIndex\(index: Int\)/ { skip=1; next }
-              skip && /^[[:space:]]*\}[[:space:]]*$/ { skip=0; next }
-              skip { next }
+              /private fun playAnimIndex\(index: Int\)/ {
+                depth = 0
+                in_fn = 1
+                next
+              }
+              in_fn {
+                n_open = gsub(/\{/, "{")
+                n_close = gsub(/\}/, "}")
+                depth += n_open - n_close
+                if (depth <= 0) { in_fn = 0 }
+                next
+              }
               /val modelRenderer = ModelRenderer\(this\)\.apply \{/ {
-                rep=1
                 print "        val modelPlaceholder = TextView(this).apply {"
                 print "            text = \"3D AVATAR\\nmodels/myra_model.glb\""
                 print "            setTextColor(accent)"
@@ -165,15 +173,18 @@ jobs:
                 print "            )"
                 print "        }"
                 print "        modelContainer.addView(modelPlaceholder)"
+                depth = 1
+                in_block = 1
                 next
               }
-              rep && /playAnimIndex\(0\)/ { next }
-              rep && /^[[:space:]]*\}[[:space:]]*$/ {
-                brace++
-                if (brace == 2) { rep=0; brace=0 }
+              in_block {
+                n_open = gsub(/\{/, "{")
+                n_close = gsub(/\}/, "}")
+                depth += n_open - n_close
+                if (depth <= 0) { in_block = 0 }
                 next
               }
-              !rep { print }
+              { print }
             ' app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp
             mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
           fi
