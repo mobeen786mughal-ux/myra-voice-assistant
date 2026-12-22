@@ -36,6 +36,33 @@ jobs:
           printf 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
           mkdir -p app/src/main/assets/models app/src/main/res/xml app/src/main/java/com/myra/assistant/data
 
+          if [ -f settings.gradle.kts ] && ! grep -q "pluginManagement" settings.gradle.kts; then
+            tmp_settings=$(mktemp)
+            cat << 'EOF' > "$tmp_settings"
+          pluginManagement {
+              repositories {
+                  google()
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          EOF
+            cat settings.gradle.kts >> "$tmp_settings"
+            mv "$tmp_settings" settings.gradle.kts
+          fi
+
+          if [ -f build.gradle.kts ]; then
+            sed -i "s/id(\"org.jetbrains.kotlin.android\") version \"2.0.21\"/id(\"org.jetbrains.kotlin.android\") version \"1.9.25\"/g" build.gradle.kts
+            sed -i "s/id('org.jetbrains.kotlin.android') version '2.0.21'/id('org.jetbrains.kotlin.android') version '1.9.25'/g" build.gradle.kts
+          fi
+
           if [ ! -f app/src/main/java/com/myra/assistant/data/AiProvider.kt ]; then
             cat << 'EOF' > app/src/main/java/com/myra/assistant/data/AiProvider.kt
           package com.myra.assistant.data
