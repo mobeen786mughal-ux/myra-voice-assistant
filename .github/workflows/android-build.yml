@@ -3427,7 +3427,7 @@ jobs:
                   inputRow.addView(sendCircle, LinearLayout.LayoutParams(102, 102))
 
                   val chipsScroll = HorizontalScrollView(this).apply {
-                      horizontalScrollBarEnabled = false
+                      isHorizontalScrollBarEnabled = false
                   }
                   val chipsRow = LinearLayout(this).apply {
                       orientation = LinearLayout.HORIZONTAL
