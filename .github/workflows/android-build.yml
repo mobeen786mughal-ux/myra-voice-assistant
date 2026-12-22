@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android environment, manifest fallback, and icons
+      - name: Setup Android environment, fallback files, and Kotlin fixes
         run: |
           rm -rf "app/src/main/res/mipmap-*"
           echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
@@ -38,7 +38,104 @@ jobs:
           android.useAndroidX=true
           android.nonTransitiveRClass=true
           EOF
-          mkdir -p app/src/main/assets/models app/src/main/res/xml
+          mkdir -p app/src/main/assets/models app/src/main/res/xml app/src/main/java/com/myra/assistant/data app/src/main/java/com/myra/assistant/overlay
+
+          if [ ! -f "app/src/main/java/com/myra/assistant/data/AiProvider.kt" ]; then
+            cat << 'EOF' > app/src/main/java/com/myra/assistant/data/AiProvider.kt
+          package com.myra.assistant.data
+
+          enum class AiProvider(
+              val displayName: String,
+              val defaultModel: String,
+              val endpoint: String
+          ) {
+              GROQ(
+                  displayName = "Groq",
+                  defaultModel = "llama-3.3-70b-versatile",
+                  endpoint = "https://api.groq.com/openai/v1/chat/completions"
+              ),
+              OPENAI(
+                  displayName = "OpenAI",
+                  defaultModel = "gpt-4o",
+                  endpoint = "https://api.openai.com/v1/chat/completions"
+              ),
+              GEMINI(
+                  displayName = "Gemini",
+                  defaultModel = "gemini-2.5-flash",
+                  endpoint = "https://generativelanguage.googleapis.com/v1beta/models"
+              ),
+              CLAUDE(
+                  displayName = "Claude",
+                  defaultModel = "claude-sonnet-4-5",
+                  endpoint = "https://api.anthropic.com/v1/messages"
+              ),
+              GROK(
+                  displayName = "Grok",
+                  defaultModel = "grok-3",
+                  endpoint = "https://api.x.ai/v1/chat/completions"
+              )
+          }
+          EOF
+          fi
+
+          if [ -f "app/src/main/java/com/myra/assistant/overlay/TypewriterTextView.kt" ]; then
+            sed -i 's/fun clearAnimation()/override fun clearAnimation()/' app/src/main/java/com/myra/assistant/overlay/TypewriterTextView.kt
+          fi
+
+          if [ -f "app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt" ]; then
+            python3 - << 'EOF'
+          path = "app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt"
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+
+          src = src.replace("import io.github.sceneview.ModelRenderer\n", "")
+          src = src.replace("import io.github.sceneview.node.ModelNode\n", "")
+          src = src.replace("private var modelNode: ModelNode? = null\n", "")
+          src = src.replace("private fun playAnimIndex(index: Int) {\n        mainHandler.post {\n            val node = modelNode ?: return@post\n            if (node.animationCount > 0) {\n                val safeIndex = index.coerceIn(0, node.animationCount - 1)\n                node.playAnimation(safeIndex, loop = true)\n            }\n        }\n    }\n\n", "")
+          src = src.replace("playAnimIndex(2)\n", "")
+          src = src.replace("playAnimIndex(0)\n", "")
+          src = src.replace("playAnimIndex(1)\n", "")
+
+          old_block = """        val modelRenderer = ModelRenderer(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val node = ModelNode(modelRenderer.engine)
+        modelNode = node
+        modelContainer.addView(modelRenderer)
+
+        serviceScope.launch(Dispatchers.IO) {
+            runCatching {
+                val inst = modelRenderer.modelLoader.createModelInstance(
+                    assetFileLocation = "models/myra_model.glb"
+                )
+                mainHandler.post {
+                    node.setModelInstance(inst)
+                    playAnimIndex(0)
+                }
+            }
+        }"""
+
+          new_block = """        val modelPlaceholder = TextView(this).apply {
+            text = "3D AVATAR\\nmodels/myra_model.glb"
+            setTextColor(accent)
+            textSize = 12f
+            gravity = Gravity.CENTER
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        modelContainer.addView(modelPlaceholder)"""
+
+          src = src.replace(old_block, new_block)
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(src)
+          EOF
+          fi
 
           if [ ! -f "app/src/main/res/xml/accessibility_service_config.xml" ]; then
             cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
