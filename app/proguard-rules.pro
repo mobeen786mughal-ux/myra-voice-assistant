@@ -1,0 +1,2 @@
+-keep class com.myra.assistant.** { *; }
+-keep class io.github.sceneview.** { *; }
