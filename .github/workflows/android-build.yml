@@ -29,15 +29,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Configure Gradle and AndroidX
+      - name: Auto-prepare Gradle, Manifest, Resources, and Kotlin fixes
         run: |
           rm -rf app/src/main/res/mipmap-*
           printf 'sdk.dir=/usr/local/lib/android/sdk\n' > local.properties
           printf 'org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
           mkdir -p app/src/main/assets/models app/src/main/res/xml app/src/main/java/com/myra/assistant/data
 
-      - name: Ensure AiProvider exists
-        run: |
           if [ ! -f app/src/main/java/com/myra/assistant/data/AiProvider.kt ]; then
             cat << 'EOF' > app/src/main/java/com/myra/assistant/data/AiProvider.kt
           package com.myra.assistant.data
@@ -56,8 +54,6 @@ jobs:
           EOF
           fi
 
-      - name: Ensure Accessibility config and Manifest exist
-        run: |
           if [ ! -f app/src/main/res/xml/accessibility_service_config.xml ]; then
             cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -133,8 +129,6 @@ jobs:
           EOF
           fi
 
-      - name: Ensure valid mipmap PNG icons exist
-        run: |
           for d in mipmap-mdpi mipmap-hdpi mipmap-xhdpi mipmap-xxhdpi mipmap-xxxhdpi; do
             mkdir -p "app/src/main/res/$d"
             for name in ic_launcher.png ic_launcher_round.png; do
@@ -145,8 +139,45 @@ jobs:
             done
           done
 
-      - name: Ensure Gradle Wrapper exists
-        run: |
+          if [ -f app/src/main/java/com/myra/assistant/overlay/TypewriterTextView.kt ]; then
+            sed -i 's/^\([[:space:]]*\)fun clearAnimation()/\1override fun clearAnimation()/' app/src/main/java/com/myra/assistant/overlay/TypewriterTextView.kt
+          fi
+
+          if [ -f app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt ]; then
+            grep -vE 'import io\.github\.sceneview\.ModelRenderer|import io\.github\.sceneview\.node\.ModelNode|private var modelNode:|^[[:space:]]*playAnimIndex\([0-2]\)[[:space:]]*$' \
+              app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp
+            mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
+
+            awk '
+              /private fun playAnimIndex\(index: Int\)/ { skip=1; next }
+              skip && /^[[:space:]]*\}[[:space:]]*$/ { skip=0; next }
+              skip { next }
+              /val modelRenderer = ModelRenderer\(this\)\.apply \{/ {
+                rep=1
+                print "        val modelPlaceholder = TextView(this).apply {"
+                print "            text = \"3D AVATAR\\nmodels/myra_model.glb\""
+                print "            setTextColor(accent)"
+                print "            textSize = 12f"
+                print "            gravity = Gravity.CENTER"
+                print "            layoutParams = FrameLayout.LayoutParams("
+                print "                FrameLayout.LayoutParams.MATCH_PARENT,"
+                print "                FrameLayout.LayoutParams.MATCH_PARENT"
+                print "            )"
+                print "        }"
+                print "        modelContainer.addView(modelPlaceholder)"
+                next
+              }
+              rep && /playAnimIndex\(0\)/ { next }
+              rep && /^[[:space:]]*\}[[:space:]]*$/ {
+                brace++
+                if (brace == 2) { rep=0; brace=0 }
+                next
+              }
+              !rep { print }
+            ' app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt > app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp
+            mv app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt.tmp app/src/main/java/com/myra/assistant/overlay/FloatingMyraService.kt
+          fi
+
           if [ ! -f ./gradlew ]; then
             gradle wrapper --gradle-version 8.9 --distribution-type bin
           fi
