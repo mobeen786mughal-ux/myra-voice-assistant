@@ -29,7 +29,7 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Android environment, gradle.properties, and valid mipmap icons
+      - name: Setup Android environment, manifest fallback, and icons
         run: |
           rm -rf "app/src/main/res/mipmap-*"
           echo "sdk.dir=/usr/local/lib/android/sdk" > local.properties
@@ -38,7 +38,94 @@ jobs:
           android.useAndroidX=true
           android.nonTransitiveRClass=true
           EOF
-          mkdir -p app/src/main/assets/models
+          mkdir -p app/src/main/assets/models app/src/main/res/xml
+
+          if [ ! -f "app/src/main/res/xml/accessibility_service_config.xml" ]; then
+            cat << 'EOF' > app/src/main/res/xml/accessibility_service_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews"
+              android:canPerformGestures="true"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:settingsActivity="com.myra.assistant.ui.SettingsActivity" />
+          EOF
+          fi
+
+          if [ ! -f "app/src/main/AndroidManifest.xml" ]; then
+            cat << 'EOF' > app/src/main/AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
+              <application
+                  android:allowBackup="true"
+                  android:icon="@mipmap/ic_launcher"
+                  android:label="Myra"
+                  android:roundIcon="@mipmap/ic_launcher_round"
+                  android:supportsRtl="true"
+                  android:theme="@style/Theme.Material3.DayNight.NoActionBar">
+
+                  <activity
+                      android:name=".ui.SetupWizardActivity"
+                      android:exported="false" />
+
+                  <activity
+                      android:name=".ui.SettingsActivity"
+                      android:exported="false" />
+
+                  <activity
+                      android:name=".ui.HistoryActivity"
+                      android:exported="false" />
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".overlay.FloatingMyraService"
+                      android:enabled="true"
+                      android:exported="false"
+                      android:foregroundServiceType="microphone" />
+
+                  <service
+                      android:name=".accessibility.MyraAccessibilityService"
+                      android:exported="false"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+              </application>
+          </manifest>
+          EOF
+          fi
+
           python3 - << 'EOF'
           import os, zlib, struct
 
@@ -60,6 +147,7 @@ jobs:
               make_png(f"app/src/main/res/{d}/ic_launcher.png")
               make_png(f"app/src/main/res/{d}/ic_launcher_round.png")
           EOF
+
           if [ ! -f "./gradlew" ]; then
             gradle wrapper --gradle-version 8.9 --distribution-type bin
           fi
